@@ -300,18 +300,25 @@ fn mat_procedural_relief(
     }
     let dist = length(input.position);
     let view_align = smoothstep(0.12, 0.42, abs(dot(geom_n, mat_safe_normalize(-input.position))));
-    let fade = (1.0 - smoothstep(10.0, 28.0, dist)) * (1.0 - smoothstep(0.45, 1.6, tex_lod)) * view_align;
+    let fade = (1.0 - smoothstep(7.0, 18.0, dist)) * (1.0 - smoothstep(0.25, 1.15, tex_lod)) * view_align;
     if fade <= 0.001 {
         return ProcRelief(geom_n, 1.0, 0.0, 0.0);
     }
 
     let tex_size = max(block_texture_size(), vec2<f32>(16.0));
     let step_uv = vec2<f32>(0.55) / tex_size;
+    let edge_dist = min(min(sample_uv.x, 1.0 - sample_uv.x), min(sample_uv.y, 1.0 - sample_uv.y));
+    let edge_calm = mix(1.0, smoothstep(0.0, 2.0 * max(step_uv.x, step_uv.y), edge_dist), smoothstep(6.0, 16.0, dist));
+    let relief_fade = fade * edge_calm;
+    if relief_fade <= 0.001 {
+        return ProcRelief(geom_n, 1.0, 0.0, 0.0);
+    }
+
     let h_c = sqrt(max(zn_luma(center_rgb), 0.0));
-    let s_xp = block_texture_level(fract(sample_uv + vec2<f32>(step_uv.x, 0.0)), tex_lod);
-    let s_xm = block_texture_level(fract(sample_uv - vec2<f32>(step_uv.x, 0.0)), tex_lod);
-    let s_yp = block_texture_level(fract(sample_uv + vec2<f32>(0.0, step_uv.y)), tex_lod);
-    let s_ym = block_texture_level(fract(sample_uv - vec2<f32>(0.0, step_uv.y)), tex_lod);
+    let s_xp = block_texture_level(clamp(sample_uv + vec2<f32>(step_uv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), tex_lod);
+    let s_xm = block_texture_level(clamp(sample_uv - vec2<f32>(step_uv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), tex_lod);
+    let s_yp = block_texture_level(clamp(sample_uv + vec2<f32>(0.0, step_uv.y), vec2<f32>(0.0), vec2<f32>(1.0)), tex_lod);
+    let s_ym = block_texture_level(clamp(sample_uv - vec2<f32>(0.0, step_uv.y), vec2<f32>(0.0), vec2<f32>(1.0)), tex_lod);
 
     // Substitute center height on transparent cutout neighbors to prevent false cliff normals.
     let h_xp = select(h_c, sqrt(max(zn_luma(s_xp.rgb), 0.0)), s_xp.a >= 0.5);
@@ -326,10 +333,10 @@ fn mat_procedural_relief(
 
     let T = mat_safe_normalize(input.tangent.xyz - geom_n * dot(input.tangent.xyz, geom_n));
     let B = cross(geom_n, T) * input.tangent.w;
-    let scale = bump_strength * fade;
+    let scale = bump_strength * relief_fade;
     let N_proc = mat_safe_normalize(geom_n - T * (dh_du * scale) - B * (dh_dv * scale));
-    let proc_ao = clamp(1.0 + min(cavity, 0.0) * (0.95 * fade), 0.78, 1.0);
-    let smooth_delta = cavity * (0.32 * fade);
+    let proc_ao = clamp(1.0 + min(cavity, 0.0) * (0.95 * relief_fade), 0.78, 1.0);
+    let smooth_delta = cavity * (0.32 * relief_fade);
     let grad_sq = (dh_du * dh_du + dh_dv * dh_dv) * scale * scale;
     return ProcRelief(N_proc, proc_ao, smooth_delta, grad_sq);
 }
@@ -480,26 +487,26 @@ fn mat_build_pbr_surface(
             bump_strength = 0.32;
         } else if has_foliage || has_plants {
             metallic = 0.0;
-            smoothness = 0.12;
+            smoothness = 0.08;
             f0 = vec3<f32>(0.03);
             subsurface = select(0.58, 0.78, has_plants);
             porosity = 0.25;
-            bump_strength = 0.22;
+            bump_strength = 0.08;
         } else if has_snow_sand {
             metallic = 0.0;
-            smoothness = clamp(0.06 + lum_p * 0.08, 0.05, 0.14);
+            smoothness = clamp(0.04 + lum_p * 0.06, 0.04, 0.11);
             f0 = vec3<f32>(0.032);
             porosity = 0.40;
             bump_strength = 0.24;
         } else if has_matte {
             metallic = 0.0;
-            smoothness = clamp(0.05 + lum_p * 0.09, 0.04, 0.14);
+            smoothness = clamp(0.03 + lum_p * 0.06, 0.03, 0.10);
             f0 = vec3<f32>(0.030);
             porosity = 0.55;
             bump_strength = 0.48;
         } else {
             metallic = 0.0;
-            smoothness = clamp(0.07 + lum_p * 0.15, 0.05, 0.22);
+            smoothness = clamp(0.04 + lum_p * 0.09, 0.04, 0.15);
             f0 = vec3<f32>(0.034);
             porosity = 0.35;
             bump_strength = 0.70;
@@ -508,7 +515,8 @@ fn mat_build_pbr_surface(
         let relief = mat_procedural_relief(input, sample_uv, sample_tex_rgb, geom_n, tex_lod, bump_strength);
         N = relief.normal;
         ao = relief.ao;
-        smoothness = clamp(smoothness + relief.smooth_delta, 0.03, 0.96);
+        let smooth_gain = smoothstep(0.14, 0.48, smoothness);
+        smoothness = clamp(smoothness + relief.smooth_delta * smooth_gain, 0.03, 0.96);
         proc_grad_sq = relief.grad_sq;
     } else {
         if has_foliage || has_plants {
@@ -557,27 +565,40 @@ fn mat_build_pbr_surface(
     if rain_wetness && frame.wetness > 0.005 && frame.dimension == 0 && frame.temperature >= 0.15 {
         let sky_open = smoothstep(0.55, 0.94, input.light.y);
         let up_facing = smoothstep(0.25, 0.85, geom_n.y);
-        let wet_mask = frame.wetness * sky_open * up_facing;
+        let wet_dist_fade = 1.0 - smoothstep(26.0, 60.0, length(input.position));
+        let wet_mask = frame.wetness * sky_open * up_facing * wet_dist_fade;
         if wet_mask > 0.005 && !has_foliage && !has_plants {
-            let world_xz = input.position.xz + frame.camera_position.xz;
-            let p_noise = zn_fbm2(world_xz * 0.28, 4);
-            puddle = smoothstep(0.40, 0.68, p_noise) * wet_mask;
-
             // Porous surfaces darken when wet (Burley/Jensen wet-surface internal reflection).
             let damp = wet_mask * porosity;
             albedo = albedo * mix(1.0, 0.62, damp);
 
-            // Water film raises smoothness and shifts dielectric F0 toward water (0.02).
-            let film_smooth = mix(smoothness, 0.90, clamp(wet_mask * 0.7 + puddle * 0.3, 0.0, 1.0));
-            smoothness = max(smoothness, film_smooth);
-            N = mat_safe_normalize(mix(N, geom_n, puddle * 0.85));
-            f0 = mix(f0, vec3<f32>(0.022), puddle * (1.0 - metallic));
+            // Absorbent organic/soil/wood surfaces darken when damp without forming sky-mirror sheets;
+            // only hard flat stone/brick/polished tops collect mirror puddles in noise basins.
+            if !has_matte && !has_snow_sand {
+                let world_xz = input.position.xz + frame.camera_position.xz;
+                let p_noise = zn_fbm2(world_xz * 0.28, 4);
+                let flat_top = smoothstep(0.88, 0.98, geom_n.y);
+                puddle = smoothstep(0.54, 0.76, p_noise) * wet_mask * flat_top;
+
+                let wet_film = mix(smoothness, 0.44, clamp(wet_mask * 0.55 + puddle * 0.45, 0.0, 1.0));
+                let film_smooth = mix(wet_film, 0.88, puddle);
+                smoothness = max(smoothness, film_smooth);
+                N = mat_safe_normalize(mix(N, geom_n, puddle * 0.85));
+                f0 = mix(f0, vec3<f32>(0.022), puddle * (1.0 - metallic));
+            } else {
+                let film_smooth = mix(smoothness, 0.24, wet_mask * 0.55);
+                smoothness = max(smoothness, film_smooth);
+            }
         }
     }
 
-    // Apply geometric specular anti-aliasing so micro-relief edges stay shimmer-free.
-    let base_rough = clamp((1.0 - smoothness) * (1.0 - smoothness), 0.04, 1.0);
-    let roughness = clamp(sqrt(base_rough * base_rough + proc_grad_sq * 0.16), 0.04, 1.0);
+    // Apply geometric specular anti-aliasing and propagate back into smoothness so SSR & env reflections match.
+    let lin_rough = clamp(1.0 - smoothness, 0.015, 1.0);
+    let base_rough = lin_rough * lin_rough;
+    let eff_grad_sq = proc_grad_sq * (1.0 - puddle * 0.85) * (1.0 - puddle * 0.85);
+    let aa_rough = clamp(sqrt(base_rough * base_rough + eff_grad_sq * 0.16), 0.000225, 1.0);
+    let roughness = max(aa_rough, 0.04);
+    let aa_smooth = clamp(1.0 - sqrt(aa_rough), 0.02, 0.985);
     let relief_shadow = mat_pom_self_shadow(input, geom_n, tex_lod, pom);
-    return PbrSurface(albedo, N, roughness, smoothness, metallic, f0, ao, subsurface, emission, puddle, relief_shadow, has_sprite_labpbr);
+    return PbrSurface(albedo, N, roughness, aa_smooth, metallic, f0, ao, subsurface, emission, puddle, relief_shadow, has_sprite_labpbr);
 }

@@ -1,32 +1,31 @@
-// src: Lottes 2009, FXAA white paper; Jimenez et al., SMAA, Eurographics 2012 (neighbourhood resolve); Horizon Shader API 0.2.
-// Pass 7: spatial anti-aliasing of the composed picture (an FXAA-style filter).
+// src: Lottes 2009, FXAA white paper; Horizon Shader API 0.2.
+// Post pass: spatial edge anti-aliasing after temporal resolve.
 //
-// Concept: T. Lottes, "FXAA", NVIDIA white paper, 2009: find edges by local luma contrast, classify them
-// as horizontal or vertical from second differences, search along the edge in both directions for its
-// ends, and shift the sample position across the edge in proportion to where the pixel sits along the
-// span; a separate sub-pixel term blends isolated high-contrast pixels. Written here from that
-// description; the constants (contrast thresholds, sub-pixel strength, search length) are own picks.
-//
-// HDR: the picture is scene-referred linear light, so contrast is measured on perceptual luma
-// sqrt(L / (1 + L)) (a Reinhard-compressed square root), which keeps a 100x brighter sun disc from
-// swamping every other edge.
-//
-// The world is drawn without jitter and without the engine's own anti-aliasing while a pack's post chain
-// runs (Horizon docs, "Anti-aliasing"), so this pass is what smooths edges.
+// Concept: T. Lottes, "FXAA", NVIDIA white paper, 2009: find edges by local perceptual luma contrast,
+// classify horizontal/vertical spans from second differences, search along the span, and separate clean
+// geometric span-edge filtering from symmetric 3x3 HDR perceptual stabilization on isolated 1-px ridges.
 
 override fxaa: bool = true;
-override morphological_aa: bool = false;
+override taa: bool = true;
 
-const ZP_EDGE_MIN: f32 = 0.025;   // contrast below this is never an edge
-const ZP_EDGE_REL: f32 = 0.10;    // ... nor below this fraction of the local maximum
-const ZP_SUBPIX: f32 = 0.78;      // subpixel stabilization for distant foliage and thin geometry
+const ZP_EDGE_MIN: f32 = 0.012;   // catch pre-grade distant block and foliage edges
+const ZP_EDGE_REL: f32 = 0.06;    // ... above this fraction of the local maximum
+const ZP_SUBPIX: f32 = 0.48;      // isolated 1-px feature stabilization
 const ZP_SEARCH: i32 = 10;        // smooth variable-stride steps along the edge (up to 14 px)
 const ZP_STRIDES: array<f32, 10> = array<f32, 10>(1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0, 2.0);
 
-fn zp_lp(uv: vec2<f32>) -> f32 {
-    let c = max(textureSampleLevel(previous, linear_sampler, uv, 0.0).rgb, vec3<f32>(0.0));
-    let l = zn_luma(c);
+fn zp_luma_perceptual(rgb: vec3<f32>) -> f32 {
+    let l = zn_luma(max(rgb, vec3<f32>(0.0)));
     return sqrt(l / (1.0 + l));
+}
+
+fn zp_sample_luma(uv: vec2<f32>) -> vec4<f32> {
+    let c = max(textureSampleLevel(previous, linear_sampler, uv, 0.0).rgb, vec3<f32>(0.0));
+    return vec4<f32>(c, zp_luma_perceptual(c));
+}
+
+fn zp_lp(uv: vec2<f32>) -> f32 {
+    return zp_sample_luma(uv).a;
 }
 
 fn zp_hdr_mix(c0: vec3<f32>, c1: vec3<f32>, t: f32) -> vec3<f32> {
@@ -37,26 +36,16 @@ fn zp_hdr_mix(c0: vec3<f32>, c1: vec3<f32>, t: f32) -> vec3<f32> {
     return max(r / (1.0 - lr), vec3<f32>(0.0));
 }
 
-fn zp_morphological(uv: vec2<f32>, color: vec3<f32>) -> vec3<f32> {
-    let dims = vec2<i32>(textureDimensions(zp_edge_weights));
-    let cell = min(vec2<i32>(uv * vec2<f32>(dims)), dims - 1);
-    let east_cell = min(cell + vec2<i32>(1, 0), dims - 1);
-    let south_cell = min(cell + vec2<i32>(0, 1), dims - 1);
-    let here = textureLoad(zp_edge_weights, cell, 0).rg - 0.5;
-    let east = select(0.0, 0.5 - textureLoad(zp_edge_weights, east_cell, 0).r, east_cell.x > cell.x);
-    let south = select(0.0, 0.5 - textureLoad(zp_edge_weights, south_cell, 0).g, south_cell.y > cell.y);
-    let weights = max(vec4<f32>(here.r, east, here.g, south), vec4<f32>(0.0));
-    let sum = dot(weights, vec4<f32>(1.0));
-    if sum <= 0.0 {
-        return color;
+fn zp_dist_aa_weight(uv: vec2<f32>, depth: f32, avg_lp: f32) -> f32 {
+    if (frame.dimension == 1) {
+        return 0.0;
     }
-    let west_cell = max(cell - vec2<i32>(1, 0), vec2<i32>(0));
-    let north_cell = max(cell - vec2<i32>(0, 1), vec2<i32>(0));
-    let adjacent = textureLoad(previous, west_cell, 0).rgb * weights.x
-        + textureLoad(previous, east_cell, 0).rgb * weights.y
-        + textureLoad(previous, north_cell, 0).rgb * weights.z
-        + textureLoad(previous, south_cell, 0).rgb * weights.w;
-    return zp_hdr_mix(color, max(adjacent / sum, vec3<f32>(0.0)), min(sum, 0.55));
+    if (depth > 0.0) {
+        let d = length(view_position(uv, depth));
+        return smoothstep(14.0, 38.0, d);
+    }
+    // Keep dark night stars crisp while catching daytime canopy sky speckles.
+    return smoothstep(0.06, 0.28, avg_lp);
 }
 
 fn post(input: PostInput) -> vec4<f32> {
@@ -64,18 +53,18 @@ fn post(input: PostInput) -> vec4<f32> {
     if (!fxaa) {
         return vec4<f32>(c, 1.0);
     }
-    if morphological_aa {
-        return vec4<f32>(zp_morphological(input.uv, c), 1.0);
-    }
     let uv = input.uv;
     let px = 1.0 / vec2<f32>(textureDimensions(previous));
 
-    let lc = zn_luma(c);
-    let lm = sqrt(lc / (1.0 + lc));
-    let ln = zp_lp(uv + vec2<f32>(0.0, -px.y));
-    let ls = zp_lp(uv + vec2<f32>(0.0, px.y));
-    let lw = zp_lp(uv + vec2<f32>(-px.x, 0.0));
-    let le = zp_lp(uv + vec2<f32>(px.x, 0.0));
+    let lm = zp_luma_perceptual(c);
+    let sn = zp_sample_luma(uv + vec2<f32>(0.0, -px.y));
+    let ss = zp_sample_luma(uv + vec2<f32>(0.0, px.y));
+    let sw = zp_sample_luma(uv + vec2<f32>(-px.x, 0.0));
+    let se = zp_sample_luma(uv + vec2<f32>(px.x, 0.0));
+    let ln = sn.a;
+    let ls = ss.a;
+    let lw = sw.a;
+    let le = se.a;
 
     let l_max = max(lm, max(max(ln, ls), max(lw, le)));
     let l_min = min(lm, min(min(ln, ls), min(lw, le)));
@@ -84,17 +73,28 @@ fn post(input: PostInput) -> vec4<f32> {
         return vec4<f32>(c, 1.0);
     }
 
-    let lnw = zp_lp(uv + vec2<f32>(-px.x, -px.y));
-    let lne = zp_lp(uv + vec2<f32>(px.x, -px.y));
-    let lsw = zp_lp(uv + vec2<f32>(-px.x, px.y));
-    let lse = zp_lp(uv + vec2<f32>(px.x, px.y));
+    let snw = zp_sample_luma(uv + vec2<f32>(-px.x, -px.y));
+    let sne = zp_sample_luma(uv + vec2<f32>(px.x, -px.y));
+    let ssw = zp_sample_luma(uv + vec2<f32>(-px.x, px.y));
+    let sse = zp_sample_luma(uv + vec2<f32>(px.x, px.y));
+    let lnw = snw.a;
+    let lne = sne.a;
+    let lsw = ssw.a;
+    let lse = sse.a;
 
-    // Sub-pixel term: how far the pixel is from the average of its 3x3 neighbourhood.
+    // Symmetric 3x3 neighbourhood in perceptual HDR coordinates avoids left/right flip-flopping on 1-px lines.
     let avg = (2.0 * (ln + ls + lw + le) + (lnw + lne + lsw + lse)) / 12.0;
-    var subpix = clamp(abs(avg - lm) / range, 0.0, 1.0);
-    subpix = smoothstep(0.0, 1.0, subpix);
-    // The End: weaker isolated-pixel blend so fine starfield and warp-rift detail stay sharp (own pick).
-    subpix = subpix * subpix * select(ZP_SUBPIX, 0.28, frame.dimension == 1);
+    let dist_w = zp_dist_aa_weight(uv, input.depth, avg);
+    let ridge = max(min(abs(ln - lm), abs(ls - lm)), min(abs(lw - lm), abs(le - lm)));
+    let ridge_ratio = smoothstep(0.28, 0.72, ridge / max(range, 1e-4));
+    let sub_base = smoothstep(0.0, 1.0, clamp(abs(avg - lm) / range, 0.0, 1.0));
+    let sub_smooth = select(sub_base * sub_base * select(0.28, 0.20, taa), 0.0, input.depth <= 0.0);
+    let ridge_w = clamp(ridge_ratio * ZP_SUBPIX, 0.0, ZP_SUBPIX) * dist_w;
+    var subpix = clamp(max(sub_smooth, ridge_w), 0.0, 0.50);
+    if (frame.dimension == 1) {
+        // The End: weaker isolated-pixel blend so fine starfield and warp-rift detail stay sharp (own pick).
+        subpix = sub_base * sub_base * 0.22;
+    }
 
     // Edge direction: vertical second differences dominate on a horizontal edge, horizontal ones on a vertical edge.
     let edge_h = abs(lnw + lsw - 2.0 * lw) + 2.0 * abs(ln + ls - 2.0 * lm) + abs(lne + lse - 2.0 * le);
@@ -104,8 +104,39 @@ fn post(input: PostInput) -> vec4<f32> {
     // The neighbour across the edge with the steeper step is the one the edge lies against.
     let l_neg = select(lw, ln, horizontal);
     let l_pos = select(le, ls, horizontal);
-    let g_neg = abs(l_neg - lm);
-    let g_pos = abs(l_pos - lm);
+    let d_neg_perp = l_neg - lm;
+    let d_pos_perp = l_pos - lm;
+    let g_neg = abs(d_neg_perp);
+    let g_pos = abs(d_pos_perp);
+    let same_sign = (d_neg_perp * d_pos_perp) > 0.0;
+    let g_hi = max(g_neg, g_pos);
+    let g_asym = abs(g_neg - g_pos) / max(g_hi, 1e-4);
+    let two_sided = clamp(min(g_neg, g_pos) / max(g_hi, 1e-4), 0.0, 1.0);
+    let ridge_sym = select(
+        0.0,
+        smoothstep(0.32, 0.72, two_sided) * (1.0 - smoothstep(0.06, 0.30, g_asym)),
+        same_sign,
+    );
+    let l_along_neg = select(ln, lw, horizontal);
+    let l_along_pos = select(ls, le, horizontal);
+    let l_perp_neg_a = lnw;
+    let l_perp_neg_b = select(lsw, lne, horizontal);
+    let l_perp_pos_a = select(lne, lsw, horizontal);
+    let l_perp_pos_b = lse;
+    let center_along = 0.5 * (abs(l_along_neg - lm) + abs(l_along_pos - lm));
+    let center_along_min = min(abs(l_along_neg - lm), abs(l_along_pos - lm));
+    let side_along = 0.25 * (
+        abs(l_perp_neg_a - l_neg) + abs(l_perp_neg_b - l_neg)
+        + abs(l_perp_pos_a - l_pos) + abs(l_perp_pos_b - l_pos)
+    );
+    let along_var = max(center_along_min, 0.5 * (center_along + side_along));
+    let perp_span = 0.5 * (g_neg + g_pos);
+    let along_cont = 1.0 - smoothstep(0.28, 0.62, along_var / max(perp_span, 1e-4));
+    let sym_ridge = ridge_sym * along_cont;
+    if (frame.dimension != 1) {
+        subpix = clamp(max(sub_smooth, ridge_w + 0.08 * sym_ridge * dist_w), 0.0, 0.50);
+    }
+
     let neg_steeper = g_neg >= g_pos;
     let stop_at = 0.25 * max(g_neg, g_pos);
     let l_local = 0.5 * (select(l_pos, l_neg, neg_steeper) + lm);
@@ -154,21 +185,39 @@ fn post(input: PostInput) -> vec4<f32> {
     let end_delta = select(d_pos, d_neg, neg_closer);
     // Only shift if the nearer end of the edge steps the right way for this pixel; otherwise the pixel already is the edge.
     let correct_side = (end_delta < 0.0) != (lm < l_local);
-    let edge_offset = select(0.0, 0.5 - dist_min / span, correct_side);
+    let ridge_damp = smoothstep(0.0, 0.75, sym_ridge);
+    let edge_offset = select(0.0, 0.5 - dist_min / span, correct_side) * (1.0 - ridge_damp);
 
-    let shift = max(edge_offset, subpix);
     var target_uv = uv;
     if (horizontal) {
-        target_uv.y = target_uv.y + shift * step_len;
+        target_uv.y = target_uv.y + edge_offset * step_len;
     } else {
-        target_uv.x = target_uv.x + shift * step_len;
+        target_uv.x = target_uv.x + edge_offset * step_len;
     }
-    let rgb_sdr = max(textureSampleLevel(previous, linear_sampler, target_uv, 0.0).rgb, vec3<f32>(0.0));
+    var edge_rgb = max(textureSampleLevel(previous, linear_sampler, target_uv, 0.0).rgb, vec3<f32>(0.0));
     let hdr_w = smoothstep(0.78, 0.90, l_max);
-    if (hdr_w > 0.001) {
+    if (hdr_w > 0.001 && edge_offset > 0.0) {
         let step_vec = select(vec2<f32>(step_len, 0.0), vec2<f32>(0.0, step_len), horizontal);
         let c_step = max(textureSampleLevel(previous, linear_sampler, uv + step_vec, 0.0).rgb, vec3<f32>(0.0));
-        return vec4<f32>(mix(rgb_sdr, zp_hdr_mix(c, c_step, shift), hdr_w), 1.0);
+        edge_rgb = mix(edge_rgb, zp_hdr_mix(c, c_step, edge_offset), hdr_w);
     }
-    return vec4<f32>(rgb_sdr, 1.0);
+    let perp_w = clamp(sym_ridge * ridge_w * 0.55, 0.0, 0.50);
+    if (perp_w > 0.001) {
+        let c_perp = zp_hdr_mix(select(sw.rgb, sn.rgb, horizontal), select(se.rgb, ss.rgb, horizontal), 0.5);
+        edge_rgb = zp_hdr_mix(edge_rgb, c_perp, perp_w);
+    }
+
+    let r_ring = (2.0 * (
+        sn.rgb / (1.0 + min(zn_luma(sn.rgb), 1.0e4))
+        + ss.rgb / (1.0 + min(zn_luma(ss.rgb), 1.0e4))
+        + sw.rgb / (1.0 + min(zn_luma(sw.rgb), 1.0e4))
+        + se.rgb / (1.0 + min(zn_luma(se.rgb), 1.0e4)))
+        + (snw.rgb / (1.0 + min(zn_luma(snw.rgb), 1.0e4))
+        + sne.rgb / (1.0 + min(zn_luma(sne.rgb), 1.0e4))
+        + ssw.rgb / (1.0 + min(zn_luma(ssw.rgb), 1.0e4))
+        + sse.rgb / (1.0 + min(zn_luma(sse.rgb), 1.0e4)))) / 12.0;
+    let l_ring = min(zn_luma(r_ring), 0.9999);
+    let c_ring = max(r_ring / (1.0 - l_ring), vec3<f32>(0.0));
+    let ring_w = subpix * (1.0 - 0.55 * edge_offset);
+    return vec4<f32>(zp_hdr_mix(edge_rgb, c_ring, ring_w), 1.0);
 }

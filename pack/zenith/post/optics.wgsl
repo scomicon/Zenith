@@ -4,7 +4,7 @@ override lens_flare: f32 = 0.0;
 override depth_of_field: f32 = 0.0;
 override focus_distance: f32 = 0.0;
 override camera_motion_blur: f32 = 0.0;
-override color_mood: u32 = 0u;
+override color_mood: u32 = 1u;
 
 fn zp_optics_distance(uv: vec2<f32>, depth: f32) -> f32 {
     if depth <= 0.0 { return 0.0; }
@@ -139,11 +139,11 @@ fn zp_lens_flare(uv: vec2<f32>) -> vec3<f32> {
 fn zp_apply_mood(color: vec3<f32>, mood: u32) -> vec3<f32> {
     if mood == 0u { return color; }
     let lum = max(dot(color, frame.luminance), 0.0);
-    let bright = smoothstep(0.025, 0.44, lum);
-    var shadow = vec3<f32>(0.86, 1.04, 1.12);
-    var light = vec3<f32>(1.11, 1.00, 0.85);
-    var chroma = 0.91;
-    var contrast = 0.16;
+    let bright = smoothstep(0.015, 0.28, lum);
+    var shadow = vec3<f32>(0.94, 0.97, 1.07);
+    var light = vec3<f32>(1.03, 1.00, 0.95);
+    var chroma = 1.05;
+    var contrast = 0.07;
     if mood == 2u {
         shadow = vec3<f32>(1.11, 0.99, 0.86);
         light = vec3<f32>(1.21, 1.04, 0.78);

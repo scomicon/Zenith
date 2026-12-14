@@ -16,9 +16,9 @@ fn sky_hg(mu: f32, g: f32) -> f32 {
 // Cloud slab, in blocks. The march uses fixed height planes inside it, so where a
 // sample lands depends only on the ray and the camera height, never on a
 // per-ray segment length. That removes the ray-dependent sample jitter.
-const SKY_CLOUD_BASE: f32 = 150.0;
-const SKY_CLOUD_TOP: f32 = 290.0;
-const SKY_CLOUD_STEPS: vec4<u32> = vec4<u32>(24u, 36u, 48u, 96u); // by quality_mode
+const SKY_CLOUD_BASE: f32 = 155.0;
+const SKY_CLOUD_TOP: f32 = 305.0;
+const SKY_CLOUD_STEPS: vec4<u32> = vec4<u32>(18u, 32u, 44u, 72u); // by quality_mode
 const SKY_CLOUD_RANGE: f32 = 12000.0;
 // Footprint, in blocks, of the light-march taps: the macro map past its second octave is filtered out.
 const SKY_CLOUD_LIGHT_FOOTPRINT: f32 = 90.0;
@@ -61,29 +61,59 @@ fn sky_noise3(p: vec3<f32>) -> f32 {
 // Cumulus field (Schneider/Vos 2015 shape / detail split): a 2D macro map decides where clouds stand and how tall
 // they grow (thick cores tower, thin edges stay low); 3D billow noise erodes it into rounded puffs. The macro map
 // is the one `zn_cloud_shadow` samples, so terrain shadows follow the clouds. `detail` is off for light-march taps.
-fn sky_cloud_density(p: vec3<f32>, coverage: f32, footprint_blocks: f32, wind: vec2<f32>, detail: bool) -> f32 {
+fn sky_cloud_density(p: vec3<f32>, coverage: f32, footprint_blocks: f32, wind: vec2<f32>, detail: bool, slab_h: f32) -> f32 {
     let height = zn_remap(p.y, SKY_CLOUD_BASE, SKY_CLOUD_TOP, 0.0, 1.0);
     if height <= 0.0 || height >= 1.0 { return 0.0; }
     let uv = p.xz * 0.003 + wind + vec2<f32>(height * 0.61, -height * 0.37);
     let fp = footprint_blocks * 0.003;
     let macro_shape = sky_cloud_fbm(uv, fp);
-    let threshold = mix(1.0, 0.13, coverage);
+    let threshold = mix(0.92, 0.16, coverage);
     let cover = smoothstep(0.0, 0.45, macro_shape - threshold);
     if cover <= 0.0 { return 0.0; }
-    let top = mix(0.30, 1.0, cover);
-    let envelope = smoothstep(0.0, 0.10, height) * (1.0 - smoothstep(top * 0.55, top, height));
-    var d = cover * envelope;
-    var n = 0.5;
-    let fp3 = footprint_blocks * 0.012;
-    if detail && fp3 < 1.0 {
-        let q = vec3<f32>(p.x * 0.012 + wind.x * 4.0, p.y * 0.016, p.z * 0.012 + wind.y * 4.0);
-        let w = 1.0 - smoothstep(0.35, 1.0, fp3);
-        let n1 = sky_noise3(q);
-        let n2 = sky_noise3(q * 2.3 + vec3<f32>(7.1, 3.3, 1.7));
-        n = mix(0.5, n1 * 0.65 + n2 * 0.35, w);
+
+    // Medium turret billow noise breaks smooth macro ellipses into sculpted cauliflower towers.
+    var billow_eff = 0.68;
+    var n_mid_val = 0.5;
+    let fp_mid = footprint_blocks * 0.0082;
+    if detail && fp_mid < 1.0 {
+        let q_mid = vec3<f32>(
+            p.x * 0.0082 + wind.x * 2.733 + height * 0.45,
+            p.y * min(0.010, 0.24 / max(slab_h, 1.0)),
+            p.z * 0.0082 + wind.y * 2.733 - height * 0.35,
+        );
+        let w_mid = 1.0 - smoothstep(0.35, 1.0, fp_mid);
+        n_mid_val = sky_noise3(q_mid);
+        let billow = smoothstep(0.15, 0.88, 1.0 - abs(n_mid_val * 2.0 - 1.0));
+        billow_eff = mix(0.68, billow, w_mid);
     }
-    d = d - (1.0 - n) * 0.45 * (1.0 - 0.5 * d);
-    return smoothstep(0.0, 0.38, d);
+
+    let top = clamp(mix(0.30, 1.0, cover) * mix(0.76, 1.10, billow_eff), 0.18, 1.0);
+    let envelope = smoothstep(0.0, 0.11, height) * (1.0 - smoothstep(top * 0.48, top, height));
+    var d = cover * envelope;
+    if d <= 0.001 { return 0.0; }
+
+    var n = 0.5;
+    let fp_fine = footprint_blocks * 0.019;
+    if detail && fp_fine < 1.0 {
+        let q_fine = vec3<f32>(
+            p.x * 0.019 + wind.x * 6.333 + (n_mid_val - 0.5) * 0.45,
+            p.y * min(0.018, 0.34 / max(slab_h, 1.0)),
+            p.z * 0.019 + wind.y * 6.333 + (billow_eff - 0.5) * 0.45,
+        );
+        let w_fine = 1.0 - smoothstep(0.35, 1.0, fp_fine);
+        let n1 = sky_noise3(q_fine);
+        var detail_n = n1;
+        if quality_mode >= 2u {
+            let n2 = sky_noise3(q_fine * 2.25 + vec3<f32>(7.1, 3.3, 1.7));
+            detail_n = n1 * 0.64 + n2 * 0.36;
+        } else if quality_mode == 1u && d > 0.02 && d < 0.72 {
+            let n2 = zn_noise2(q_fine.xz * 2.35 + vec2<f32>(q_fine.y * 1.7 + 7.1, -q_fine.y * 1.3 + 3.3));
+            detail_n = n1 * 0.66 + n2 * 0.34;
+        }
+        n = mix(0.5, detail_n, w_fine);
+    }
+    d = d - (1.0 - billow_eff) * 0.34 * (1.0 - 0.40 * d) - (1.0 - n) * 0.48 * (1.0 - 0.45 * d);
+    return smoothstep(0.06, 0.30, d);
 }
 
 // The cloud layer along `d` without the sky behind it: rgb is the light the clouds add, alpha what is left of the
@@ -108,10 +138,13 @@ fn sky_cloud_march(d: vec3<f32>, sun: vec3<f32>, daylight: f32) -> vec4<f32> {
     var color = vec3<f32>(0.0);
     var haze_share = 0.0;
     let mu = dot(d, sun);
-    let cloud_phase = clamp(mix(sky_hg(mu, 0.68), sky_hg(mu, -0.22), 0.30) * 4.0 * SKY_PI, 0.55, 2.8);
-    let direct = mix(vec3<f32>(1.0, 0.28, 0.08), vec3<f32>(1.0, 0.96, 0.88), smoothstep(0.0, 0.3, sun.y));
+    let cloud_phase = clamp(mix(sky_hg(mu, 0.76), sky_hg(mu, -0.26), 0.28) * 4.0 * SKY_PI, 0.50, 3.2);
+    let direct = mix(vec3<f32>(1.0, 0.44, 0.16), vec3<f32>(1.0, 0.98, 0.94), smoothstep(0.0, 0.28, sun.y));
     let cloud_sun = smoothstep(-0.04, 0.14, sun.y);
-    let ambient = mix(vec3<f32>(0.008, 0.012, 0.025), vec3<f32>(0.22, 0.29, 0.40), daylight);
+    let day_amb = vec3<f32>(0.20, 0.28, 0.46);
+    let sunset_amb = vec3<f32>(0.32, 0.24, 0.34);
+    let sunset_w = exp(-pow(max(sun.y, -0.04) * 5.0, 2.0)) * daylight;
+    let ambient = mix(vec3<f32>(0.008, 0.012, 0.025), mix(day_amb, sunset_amb, sunset_w), daylight);
     // A closed wind orbit avoids a discontinuity when frame.time wraps at 3600s.
     let angle = frame.time * (2.0 * SKY_PI / 3600.0);
     let wind = vec2<f32>(sin(angle), 1.0 - cos(angle)) * 3.5;
@@ -122,7 +155,7 @@ fn sky_cloud_march(d: vec3<f32>, sun: vec3<f32>, daylight: f32) -> vec4<f32> {
     // Empty-space skipping: the macro map is smooth, so if no cloud stands at six heights along the ray the full
     // slice march finds none either, and clear sky costs six lookups instead of dozens.
     var occupied = false;
-    let cover_threshold = mix(1.0, 0.13, coverage) - 0.10;
+    let cover_threshold = mix(0.92, 0.16, coverage) - 0.10;
     for (var j = 0u; j < 6u; j++) {
         let level = (f32(j) + 0.5) / 6.0;
         let t = clamp((SKY_CLOUD_BASE + level * (SKY_CLOUD_TOP - SKY_CLOUD_BASE) - origin.y) * inv_dy, 0.0, SKY_CLOUD_RANGE);
@@ -137,9 +170,7 @@ fn sky_cloud_march(d: vec3<f32>, sun: vec3<f32>, daylight: f32) -> vec4<f32> {
     // A steep ray crosses the layer in a short path, so it needs fewer slices than a grazing one.
     var steps = SKY_CLOUD_STEPS[min(quality_mode, 3u)];
     let slope = abs(d.y);
-    if slope > 0.55 {
-        steps = max(steps / 3u, 8u);
-    } else if slope > 0.30 {
+    if slope > 0.65 {
         steps = max(steps / 2u, 12u);
     }
     let slab_h = (SKY_CLOUD_TOP - SKY_CLOUD_BASE) / f32(steps);
@@ -156,16 +187,34 @@ fn sky_cloud_march(d: vec3<f32>, sun: vec3<f32>, daylight: f32) -> vec4<f32> {
         let t1 = min(max(max(ta, tb), 0.0), SKY_CLOUD_RANGE);
         let length_in_slab = t1 - t0;
         if length_in_slab <= 0.0 { continue; }
-        let distance = 0.5 * (t0 + t1);
-        let p = origin + d * distance;
-        let footprint = distance * footprint_scale;
-        let density = sky_cloud_density(p, coverage, footprint, wind, true);
+        var distance = 0.5 * (t0 + t1);
+        var p = origin + d * distance;
+        var footprint = distance * footprint_scale;
+        var density: f32;
+        if length_in_slab > 24.0 {
+            let t_a = mix(t0, t1, 0.25);
+            let t_b = mix(t0, t1, 0.75);
+            let p_a = origin + d * t_a;
+            let p_b = origin + d * t_b;
+            let d_a = sky_cloud_density(p_a, coverage, t_a * footprint_scale, wind, true, slab_h);
+            let d_b = sky_cloud_density(p_b, coverage, t_b * footprint_scale, wind, true, slab_h);
+            density = 0.5 * (d_a + d_b);
+            if density > 0.002 {
+                let d_sum = d_a + d_b;
+                distance = (t_a * d_a + t_b * d_b) / d_sum;
+                p = origin + d * distance;
+                footprint = distance * footprint_scale;
+            }
+        } else {
+            density = sky_cloud_density(p, coverage, footprint, wind, true, slab_h);
+        }
         if density <= 0.002 { continue; }
         let height = zn_remap(p.y, SKY_CLOUD_BASE, SKY_CLOUD_TOP, 0.0, 1.0);
         // Beer-powder multi-scattering & silver-lining HG phase; Schneider/Vos 2015.
-        let alpha = 1.0 - exp(-density * length_in_slab * 0.035);
+        let dist_fade = 1.0 - smoothstep(SKY_CLOUD_RANGE * 0.55, SKY_CLOUD_RANGE, distance);
+        let alpha = (1.0 - exp(-density * length_in_slab * 0.056)) * dist_fade;
         if alpha < 0.003 { continue; }
-        let h_amb = ambient * mix(0.40, 1.25, height);
+        let h_amb = ambient * mix(0.28, 1.32, height);
         var illumination = h_amb;
         if cloud_sun > 0.0 && density > 0.04 {
             // Two light-march taps at growing distances (cone-sampled light march): the whole depth self-shadows.
@@ -174,11 +223,11 @@ fn sky_cloud_march(d: vec3<f32>, sun: vec3<f32>, daylight: f32) -> vec4<f32> {
             // Self-shadowing is broad: the taps read only the two coarse octaves of the macro map.
             // Ultra keeps every octave in the light march too.
             let light_footprint = select(max(footprint, SKY_CLOUD_LIGHT_FOOTPRINT), footprint, quality_mode >= 3u);
-            let sun_tau = (sky_cloud_density(p + sun * (30.0 + 12.0 * tap), coverage, light_footprint, wind, false) * 1.35
-                + sky_cloud_density(p + sun * (100.0 + 30.0 * tap), coverage, light_footprint, wind, false) * 1.5);
-            let multi = max(exp(-sun_tau), exp(-sun_tau * 0.28) * 0.48);
+            let sun_tau = (sky_cloud_density(p + sun * (30.0 + 12.0 * tap), coverage, light_footprint, wind, false, 22.5) * 1.35
+                + sky_cloud_density(p + sun * (100.0 + 30.0 * tap), coverage, light_footprint, wind, false, 22.5) * 1.5);
+            let multi = max(exp(-sun_tau), exp(-sun_tau * 0.26) * 0.52);
             let powder = 1.0 - exp(-density * 3.8);
-            let scatter = multi * mix(1.0, 0.55 + 0.75 * powder, smoothstep(-0.15, 0.55, mu));
+            let scatter = multi * mix(1.0, 0.46 + 0.84 * powder, smoothstep(-0.15, 0.55, mu));
             illumination += direct * cloud_sun * scatter * (0.65 + 0.55 * cloud_phase);
         }
         let light = illumination * (1.0 - 0.65 * frame.thunder);

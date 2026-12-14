@@ -11,10 +11,11 @@
 //
 // Extract HDR highlights before any downsample. Blurring and mixing the entire
 // scene created pale duplicate contours around ordinary blocks and softened detail.
-// Own choice: smooth luminance gate from scene white (1) to twice scene white (2).
+// Own choice: smooth luminance/peak gate from 0.75 to 2.15 so saturated emissives bloom cleanly without blowing out daylight grass.
 
 fn zp_bloom_highlight(c: vec3<f32>) -> vec3<f32> {
-    return c * smoothstep(1.0, 2.0, zn_luma(c));
+    let peak = max(zn_luma(c), max(c.r, max(c.g, c.b)) * 0.72);
+    return min(c * smoothstep(0.75, 2.15, peak), vec3<f32>(256.0));
 }
 
 override bloom: f32 = 1.0;

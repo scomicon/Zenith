@@ -51,7 +51,7 @@ fn vertex(input: VertexInput) -> vec3<f32> {
         return pos;
     }
 
-    let wind_fade = 1.0 - smoothstep(32.0, 68.0, vtx_dist);
+    let wind_fade = 1.0 - smoothstep(24.0, 48.0, vtx_dist);
     if wind_fade <= 0.001 {
         return pos;
     }
@@ -63,8 +63,8 @@ fn vertex(input: VertexInput) -> vec3<f32> {
     if input.material == VTX_MAT_PLANTS {
         let top_weight = pow(clamp(1.0 - input.uv.y, 0.0, 1.0), 1.35);
         let phase = world_pos.x * 1.7 + world_pos.z * 1.3 + world_pos.y * 0.9;
-        let sway_x = sin(t * 2.45 + phase) * 0.065 + sin(t * 4.8 + phase * 1.7) * 0.018;
-        let sway_z = cos(t * 2.05 + phase * 0.85) * 0.055;
+        let sway_x = sin(t * 1.65 + phase) * 0.046 + sin(t * 2.9 + phase * 1.7) * 0.010;
+        let sway_z = cos(t * 1.45 + phase * 0.85) * 0.038;
         let amp = top_weight * env_foliage * gust;
         pos.x = pos.x + sway_x * amp;
         pos.z = pos.z + sway_z * amp;
@@ -73,11 +73,12 @@ fn vertex(input: VertexInput) -> vec3<f32> {
 
     // 3. Tree leaves (continuous 3D world-space sway keeps cube corners stitched together)
     if input.material == VTX_MAT_LEAVES {
+        let leaf_fade = 1.0 - smoothstep(16.0, 34.0, vtx_dist);
         let phase = world_pos.x * 0.95 + world_pos.y * 0.75 + world_pos.z * 0.85;
-        let sway_x = sin(t * 1.85 + phase) * 0.028;
-        let sway_y = sin(t * 2.25 + phase * 1.3) * 0.014;
-        let sway_z = cos(t * 1.65 + phase * 0.9) * 0.026;
-        let amp = env_foliage * gust;
+        let sway_x = sin(t * 1.25 + phase) * 0.018;
+        let sway_y = sin(t * 1.45 + phase * 1.3) * 0.008;
+        let sway_z = cos(t * 1.15 + phase * 0.9) * 0.016;
+        let amp = env_foliage * gust * leaf_fade;
         pos = pos + vec3<f32>(sway_x, sway_y, sway_z) * amp;
         return pos;
     }
@@ -85,8 +86,8 @@ fn vertex(input: VertexInput) -> vec3<f32> {
     // 4. Vines, seagrass & kelp (gentle continuous sway so multi-block stems stay joined)
     if input.material == VTX_MAT_VINES_KELP {
         let phase = world_pos.x * 1.3 + world_pos.y * 1.15 + world_pos.z * 1.25;
-        let sway_x = sin(t * 1.9 + phase) * 0.030;
-        let sway_z = cos(t * 1.7 + phase * 0.9) * 0.030;
+        let sway_x = sin(t * 1.35 + phase) * 0.020;
+        let sway_z = cos(t * 1.20 + phase * 0.9) * 0.020;
         let amp = wind_strength * (0.65 + 0.35 * gust) * wind_fade;
         pos.x = pos.x + sway_x * amp;
         pos.z = pos.z + sway_z * amp;

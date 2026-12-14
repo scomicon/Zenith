@@ -1,4 +1,4 @@
-// src: S. Hillaire, A Scalable and Production Ready Sky and Atmosphere Rendering Technique, EGSR 2020; A. Schneider / N. Vos, The Real-time Volumetric Cloudscapes of Horizon: Zero Dawn, SIGGRAPH 2015 (multi-scattering powder approximation & high cirrus concept); L. Henyey & J. Greenstein, 1941 (dual-lobe cloud silver-lining phase); Procedural cosmic End nebula, Nether ash sky, Milky Way band & height-sliced aurora curtains.
+// src: S. Hillaire, A Scalable and Production Ready Sky and Atmosphere Rendering Technique, EGSR 2020 (Rayleigh, Mie, and ozone absorption); A. Schneider / N. Vos, The Real-time Volumetric Cloudscapes of Horizon: Zero Dawn, SIGGRAPH 2015 (multi-scattering powder approximation & high cirrus concept); L. Henyey & J. Greenstein, 1941 (dual-lobe cloud silver-lining phase); Procedural cosmic End nebula, Nether ash sky, Milky Way band & height-sliced aurora curtains.
 // Zenith: clean-room physical sky, cloud, and starfield stage.
 // API: horizon-rust/horizon@90e97a1fc2fa4aac23766e418f55cbce94e97618,
 // docs/api/shaders-reference-0.2.md. Linear BT.709 throughout.
@@ -11,14 +11,15 @@
 override sky_saturation: f32 = 1.0;
 override cirrus_clouds: bool = true;
 override aurora: bool = true;
-override atmospheric_fog: f32 = 1.0;
+override atmospheric_fog: f32 = 0.1;
 
 const SKY_GROUND: f32 = 6360.0;
 const SKY_TOP: f32 = 6460.0;
 // Hillaire 2020: wavelength-dependent molecular scattering, aerosol extinction,
 // in inverse kilometres. Aerosol strength is Zenith's calibrated parameter.
 const SKY_R: vec3<f32> = vec3<f32>(0.005802, 0.013558, 0.033100);
-const SKY_M: vec3<f32> = vec3<f32>(0.0036);
+const SKY_M: vec3<f32> = vec3<f32>(0.0020);
+const SKY_OZONE: vec3<f32> = vec3<f32>(0.00036, 0.00068, 0.00005);
 
 // Shared zn_* helpers are supplied by shared/common.wgsl.
 
@@ -33,25 +34,27 @@ fn sky_hits_ground(p: vec3<f32>, d: vec3<f32>) -> bool {
     return b < 0.0 && b * b - dot(p, p) + SKY_GROUND * SKY_GROUND > 0.0;
 }
 
-fn sky_density(p: vec3<f32>) -> vec2<f32> {
-    // Hillaire: exponential vertical density profiles, scale heights 8 / 1.2 km.
-    let height = max(length(p) - SKY_GROUND, 0.0);
-    return exp(-height / vec2<f32>(8.0, 1.2));
+fn sky_density(p: vec3<f32>) -> vec3<f32> {
+    // Hillaire 2020: exponential vertical density profiles (8 / 1.2 km) + ozone tent around 25 km.
+    let h = max(length(p) - SKY_GROUND, 0.0);
+    let rm = exp(-h / vec2<f32>(8.0, 1.2));
+    let ozone = max(0.0, 1.0 - abs(h - 25.0) / 15.0);
+    return vec3<f32>(rm.x, rm.y, ozone);
 }
 
 fn sky_sun_transmittance(p: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     if (sky_hits_ground(p, sun)) { return vec3<f32>(0.0); }
     let distance = sky_exit(p, sun, SKY_TOP);
-    var depth = vec2<f32>(0.0);
-    // Zenith quadratic sampling concentrates four samples in the dense lower air.
-    for (var j = 0u; j < 4u; j++) {
-        let a = f32(j) / 4.0;
-        let b = f32(j + 1u) / 4.0;
+    var depth = vec3<f32>(0.0);
+    // Zenith quadratic sampling concentrates three samples in the dense lower air.
+    for (var j = 0u; j < 3u; j++) {
+        let a = f32(j) / 3.0;
+        let b = f32(j + 1u) / 3.0;
         let segment = (b * b - a * a) * distance;
         depth += sky_density(p + sun * ((a * a + b * b) * 0.5 * distance)) * segment;
     }
-    // Beer-Lambert extinction (Hillaire 2020); Mie single-scattering albedo 0.9.
-    return exp(-(SKY_R * depth.x + SKY_M * depth.y));
+    // Beer-Lambert extinction (Hillaire 2020); Mie single-scattering albedo 0.9, ozone absorption only.
+    return exp(-(SKY_R * depth.x + SKY_M * depth.y + SKY_OZONE * depth.z));
 }
 
 struct SkyAtmosphere {
@@ -74,19 +77,19 @@ fn sky_atmosphere(d: vec3<f32>, sun: vec3<f32>) -> SkyAtmosphere {
     let mie = (1.0 - g * g) / (4.0 * SKY_PI * pow(max(1.0 + g * g - 2.0 * g * mu, 0.001), 1.5));
     var transmittance = vec3<f32>(1.0);
     var radiance = vec3<f32>(0.0);
-    for (var i = 0u; i < 8u; i++) {
-        let a = f32(i) / 8.0;
-        let b = f32(i + 1u) / 8.0;
+    for (var i = 0u; i < 6u; i++) {
+        let a = f32(i) / 6.0;
+        let b = f32(i + 1u) / 6.0;
         let segment = (b * b - a * a) * distance;
         let sample_p = p + d * ((a * a + b * b) * 0.5 * distance);
         let density = sky_density(sample_p);
-        let extinction = SKY_R * density.x + SKY_M * density.y;
+        let extinction = SKY_R * density.x + SKY_M * density.y + SKY_OZONE * density.z;
         let step_t = exp(-extinction * segment);
         let source = SKY_R * density.x * rayleigh + SKY_M * (0.9 * density.y * mie);
         // Analytic constant-source segment integration of the radiative transfer
-        // equation, Hillaire 2020. 14 is Zenith's scene-light calibration.
+        // equation, Hillaire 2020. 12 is Zenith's scene-light calibration.
         radiance += transmittance * sky_sun_transmittance(sample_p, sun) * source
-                  * ((vec3<f32>(1.0) - step_t) / max(extinction, vec3<f32>(0.000001))) * 14.0;
+                  * ((vec3<f32>(1.0) - step_t) / max(extinction, vec3<f32>(0.000001))) * 12.0;
         transmittance *= step_t;
     }
     return SkyAtmosphere(radiance, transmittance);
@@ -98,7 +101,11 @@ fn sky_stars(direction: vec3<f32>) -> vec3<f32> {
     let angle = frame.day_time * 2.0 * SKY_PI;
     let d = vec3<f32>(direction.x, direction.y * cos(angle) - direction.z * sin(angle),
                      direction.y * sin(angle) + direction.z * cos(angle));
-    return zn_star_layer(d, frame.resolution.y, 160.0, 0.978, 0.0);
+    let s_hi = zn_star_layer(d, frame.resolution.y, 210.0, 0.988, 0.10);
+    let s_lo = zn_star_layer(d, frame.resolution.y, 340.0, 0.976, 0.25);
+    let c_hi = s_hi * smoothstep(0.06, 0.35, zn_luma(s_hi)) * 2.2;
+    let c_lo = s_lo * smoothstep(0.04, 0.22, zn_luma(s_lo)) * 1.4;
+    return c_hi + c_lo;
 }
 
 // Tilted Galactic Milky Way band with central dust lane rotated with daily sky.
@@ -122,7 +129,7 @@ fn sky_aurora(d: vec3<f32>) -> vec3<f32> {
     if (d.y <= 0.04) {
         return vec3<f32>(0.0);
     }
-    let sky_fade = smoothstep(0.05, 0.24, d.y) * (1.0 - smoothstep(0.58, 0.92, d.y));
+    let sky_fade = smoothstep(0.05, 0.22, d.y) * (1.0 - smoothstep(0.38, 0.72, d.y));
     let north_bias = smoothstep(-0.45, 0.55, -d.z);
     if (sky_fade * north_bias <= 0.001) {
         return vec3<f32>(0.0);
@@ -134,12 +141,14 @@ fn sky_aurora(d: vec3<f32>) -> vec3<f32> {
         let h = 420.0 + sf * 95.0;
         let p = d.xz * (h / max(d.y, 0.08)) * 0.0014;
         let warp = zn_fbm2(p * 1.15 + vec2<f32>(t, -t * 0.6), 3);
-        let ribbon = sin(p.x * 2.6 + warp * 4.4 + p.y * 0.85 + sf * 0.28);
-        let intensity = pow(clamp(1.0 - abs(ribbon) * 2.2, 0.0, 1.0), 2.8);
+        let ribbon = sin(p.x * 2.1 + warp * 4.8 + p.y * 0.65 + sf * 0.28);
+        let arc_mask = smoothstep(0.36, 0.76, warp);
+        let curtain = mix(0.35, 1.28, zn_noise2(vec2<f32>(p.x * 15.0 + warp * 7.0, p.y * 3.8 + t * 1.2 + sf * 1.3)));
+        let intensity = pow(clamp(1.0 - abs(ribbon) * 2.4, 0.0, 1.0), 2.8) * arc_mask * curtain;
         let slice_col = mix(vec3<f32>(0.06, 0.58, 0.34), vec3<f32>(0.34, 0.12, 0.55), sf * 0.45);
         accum = accum + slice_col * (intensity * mix(0.45, 0.28, sf * 0.4));
     }
-    return accum * (sky_fade * north_bias * 0.14);
+    return accum * (sky_fade * north_bias * 0.15);
 }
 
 // High-altitude wispy cirrus streaks above the main cumulus layer.
@@ -267,8 +276,8 @@ fn sky(input: SkyInput) -> vec4<f32> {
     let sun_mu = dot(d, sun);
     let sun_x = max(0.0, 1.0 - sun_mu);
     let sun_disk = smoothstep(0.999962, 0.999975, sun_mu);
-    let sun_corona = exp(-sun_x * 9000.0) * 0.70;
-    let sun_halo = exp(-sun_x * 650.0) * 0.038;
+    let sun_corona = exp(-sun_x * 6500.0) * 0.82;
+    let sun_halo = exp(-sun_x * 420.0) * 0.055;
     let sun_colour = mix(atmosphere.transmittance, vec3<f32>(zn_luma(atmosphere.transmittance)), 0.35);
     color += sun_colour * (sun_disk * 10.5 + sun_corona + sun_halo) * horizon * daylight;
     let moon_mu = dot(d, moon);
@@ -279,7 +288,7 @@ fn sky(input: SkyInput) -> vec4<f32> {
     let fog_lum = zn_luma(fog_raw);
     let cool_fog = vec3<f32>(0.55, 0.74, 1.20) * fog_lum;
     let tinted_fog = mix(cool_fog, fog_raw, smoothstep(-0.04, 0.10, sun.y));
-    let air_fog = tinted_fog * (0.12 + 0.45 * smoothstep(-0.08, 0.14, sun.y));
+    let air_fog = tinted_fog * (0.09 + 0.36 * smoothstep(-0.08, 0.14, sun.y));
     color = mix(air_fog, color, select(horizon, 1.0, haze_below));
     // Original overcast extinction/art direction, always in linear light.
     let overcast = mix(vec3<f32>(0.008, 0.012, 0.022), vec3<f32>(0.20, 0.24, 0.29), daylight);
@@ -297,11 +306,12 @@ fn sky(input: SkyInput) -> vec4<f32> {
         let uw_fog = sky_underwater_fog_color(frame.fog_color, frame.sun_direction.y, sky_l, uw_active);
         let uw_sky_dim = select(1.0, mix(0.08, 1.0, smoothstep(0.02, 0.55, sky_l)), uw_active);
         let vis_mask = 1.0 - clamp(max(frame.blindness, frame.darkness), 0.0, 1.0);
-        let snell_t = smoothstep(0.46, 0.72, d.y) * vis_mask;
+        let snell_t = smoothstep(0.54, 0.72, d.y) * vis_mask;
         let sky_soft = mix(vec3<f32>(luma), color, 0.38);
         let sky_tamed = sky_soft / (1.0 + luma * 2.2);
         let transmitted_sky = sky_tamed * vec3<f32>(0.56, 0.76, 0.82) * uw_sky_dim;
-        color = mix(uw_fog, max(transmitted_sky, uw_fog * 0.85), snell_t * 0.75);
+        let tir_dim = mix(1.0, 0.78, smoothstep(0.46, 0.54, d.y));
+        color = mix(uw_fog * tir_dim, max(transmitted_sky * 1.35, uw_fog * 0.80), snell_t * 0.85);
     }
     return vec4<f32>(color, 1.0);
 }

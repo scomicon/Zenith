@@ -45,19 +45,19 @@ fn zp_rt_ambient(n: vec3<f32>) -> vec3<f32> {
     let sun_elev = frame.sun_direction.y;
     let day_w = smoothstep(-0.08, 0.16, sun_elev);
     let hemi_t = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    let hemi_scale = mix(0.76, 1.08, hemi_t);
+    let hemi_scale = mix(0.74, 1.08, hemi_t);
     let sky_tint = max(frame.sky_color, vec3<f32>(0.015, 0.022, 0.042));
     let storm = clamp(frame.rain * 0.72 + frame.thunder * 0.28, 0.0, 1.0);
     let sunset_f = exp(-pow(max(sun_elev, -0.04) * 5.2, 2.0));
     let bounce_day = smoothstep(-0.02, 0.22, sun_elev) * (1.0 - storm * 0.72);
-    let warm = mix(vec3<f32>(0.135, 0.122, 0.095), vec3<f32>(0.175, 0.095, 0.042), sunset_f);
+    let warm = mix(vec3<f32>(0.075, 0.068, 0.052), vec3<f32>(0.105, 0.054, 0.024), sunset_f);
     let sun_dir = normalize(frame.sun_direction);
-    let sun_az = 0.88 + 0.22 * clamp(dot(n, sun_dir) * 0.5 + 0.5, 0.0, 1.0);
+    let sun_az = 0.82 + 0.24 * clamp(dot(n, sun_dir) * 0.5 + 0.5, 0.0, 1.0);
     let luma = dot(sky_tint, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let ground = mix(vec3<f32>(luma), sky_tint, 0.50) * 0.34 + warm * bounce_day;
-    let top = mix(vec3<f32>(luma), sky_tint, 0.72) * 0.68 + vec3<f32>(0.022, 0.029, 0.044);
+    let ground = mix(vec3<f32>(luma), sky_tint, 0.62) * 0.21 + warm * bounce_day;
+    let top = mix(vec3<f32>(luma), sky_tint, 0.88) * 0.44 + vec3<f32>(0.014, 0.026, 0.054);
     let dome = mix(ground, top, hemi_t) * hemi_scale * sun_az;
-    let night = mix(vec3<f32>(0.032, 0.044, 0.072), vec3<f32>(0.0), day_w);
+    let night = mix(vec3<f32>(0.022, 0.032, 0.056), vec3<f32>(0.0), day_w);
     return max(dome, night) * ambient_strength;
 }
 
@@ -77,7 +77,7 @@ fn zp_rt_hit_lit(hit: RayHit) -> vec3<f32> {
         smoothstep(0.04, 0.42, frame.sun_direction.y));
     let skylight = clamp(hit.light.y, 0.0, 1.0);
     let ambient = zp_rt_ambient(hit.normal) * pow(skylight, 1.35);
-    let direct = sun_color * (max(facing, 0.0) * day * weather * pow(skylight, 1.6) * visible * 0.94);
+    let direct = sun_color * (max(facing, 0.0) * day * weather * pow(skylight, 1.6) * visible * 1.18);
     let local = vec3<f32>(1.0, 0.57, 0.25) * pow(clamp(hit.light.x, 0.0, 1.0), 2.2) * 0.57;
     let albedo = zn_rt_hit_albedo(hit);
     return albedo * (ambient + direct + local) + albedo * (zn_rt_hit_emission(hit) * 1.5);

@@ -33,26 +33,28 @@ override temporal_light: bool = false;
 override colored_shadows: bool = true;
 
 override quality_mode: u32 = 1u;     // 0 = Performance, 1 = Balanced, 2 = Quality (manifest order)
-override atmospheric_fog: f32 = 1.0; // density of the shared medium (shared/fog.wgsl), as compose.wgsl reads it
+override atmospheric_fog: f32 = 0.1; // density of the shared medium (shared/fog.wgsl), as compose.wgsl reads it
 
-const ZP_STEPS_BY_MODE: vec4<i32> = vec4<i32>(12, 24, 40, 72);  // shadow-map taps per pixel (own choices)
+const ZP_STEPS_BY_MODE: vec4<i32> = vec4<i32>(10, 18, 32, 64);  // shadow-map taps per pixel (own choices)
 const ZP_AIR_RANGE: f32 = 6000.0;     // blocks: rays to distant terrain (LODs) keep scattering past the shadow map
 const ZP_TAIL_STEPS: i32 = 8;         // unshadowed samples between the shadow map's end and the surface
 const ZP_TAIL_VISIBILITY: f32 = 0.82; // share of the sun that reaches the medium past the shadow map (own choice)
-const ZP_SUN_RADIANCE: f32 = 0.46;    // the sun in the post chain's units over the 4pi-normalised phase: E / (4 pi) with E about 5.8 (own choice)
-const ZP_MIE_PHASE_CAP: f32 = 6.0;     // peak of the forward lobe: a wider, softer glow around the sun (own choice)
+const ZP_SUN_RADIANCE: f32 = 0.46;    // the sun in the post chain's units over the 4pi-normalised phase: E / (4 pi) with E about 7.0 (own choice)
+const ZP_MIE_PHASE_CAP: f32 = 6.2;     // peak of the forward lobe: a wider, softer glow around the sun (own choice)
 const ZP_SKY_SHAFT_SHARE: f32 = 0.35;  // share of the near-haze shafts drawn over sky pixels (own choice)     // the sun's strength in the post chain's units, for the shafts (own choice)
 const ZP_SIGMA_CLEAR: f32 = 0.0014;   // scattering coefficient in fair weather, per block (keeps distant terrain crisp)
 const ZP_SIGMA_RAIN: f32 = 0.0055;    // ... in rain
+const ZP_SIGMA_WATER_CLEAR: f32 = 0.022;  // scattering coefficient under water, per block (clear)
+const ZP_SIGMA_WATER_RAIN: f32 = 0.028;   // ... in rain
 const ZP_MAX_RANGE: f32 = 160.0;      // blocks
 const ZP_SEA_LEVEL: f32 = 64.0;       // haze is densest at and below this world height
 const ZP_HEIGHT_FALLOFF: f32 = 0.03;  // per block above it
 const ZP_WATER_RANGE: f32 = 40.0;     // blocks, ray length cap under water
-const ZP_WATER_LIGHT: vec3<f32> = vec3<f32>(0.24, 0.52, 0.56);   // shaft gain under water: balanced deep-water scatter
-const ZP_WATER_BLUR_ANGLE: f32 = 0.012;   // radians: crisp underwater beam separation
+const ZP_WATER_LIGHT: vec3<f32> = vec3<f32>(0.42, 0.84, 0.92);   // shaft gain under water: luminous aqua scatter
+const ZP_WATER_BLUR_ANGLE: f32 = 0.0055;  // radians: crisp underwater beam separation
 const ZP_WATER_PCF_TEXELS: f32 = 2.0;     // shadow-map texels: tighter PCF radius under water
-const ZP_WATER_LIT_MID: f32 = 0.30;       // restrained background scatter floor inside shadow
-const ZP_WATER_LIT_PULL: f32 = 0.10;      // keep shadowed water calm so sunlit shafts stand out
+const ZP_WATER_LIT_MID: f32 = 0.14;       // restrained background scatter floor inside shadow
+const ZP_WATER_LIT_PULL: f32 = 0.06;      // keep shadowed water calm so sunlit shafts stand out
 const ZP_WATER_EXTRA_STEPS: i32 = 8;      // extra taps under water (the quadratic distribution is coarse far out)
 
 fn zp_underwater_refracted_dir(light_dir: vec3<f32>) -> vec3<f32> {
@@ -61,10 +63,19 @@ fn zp_underwater_refracted_dir(light_dir: vec3<f32>) -> vec3<f32> {
     return normalize(vec3<f32>(light_dir.x * 0.75, cos_t, light_dir.z * 0.75));
 }
 
-// Caustic filament modulation and spectral Beer-Lambert absorption for underwater shafts.
+// Caustic filament modulation, refracted light-column curtains and spectral Beer-Lambert absorption for underwater shafts.
 fn zp_underwater_beam(world_pos: vec3<f32>, pos: vec3<f32>, t: f32, refr_light: vec3<f32>) -> vec3<f32> {
     let raw_caustic = zn_water_caustic_rgb(world_pos, refr_light, frame.time);
-    let caustic_focus = mix(vec3<f32>(0.76), raw_caustic * 0.96 + vec3<f32>(0.24), smoothstep(32.0, 2.0, t));
+    let inv_ly = 1.0 / max(refr_light.y, 0.35);
+    let proj = world_pos.xz - refr_light.xz * (world_pos.y * inv_ly);
+    let beam_caustic = pow(
+        clamp((raw_caustic - vec3<f32>(0.62)) * 1.15, vec3<f32>(0.0), vec3<f32>(1.6)),
+        vec3<f32>(1.60),
+    );
+    let macro_n = zn_noise2(proj * 0.18 + vec2<f32>(frame.time * 0.05));
+    let macro_shaft = mix(0.28, 1.45, smoothstep(0.24, 0.76, macro_n));
+    let near_focus = smoothstep(32.0, 2.0, t);
+    let caustic_focus = mix(vec3<f32>(0.22), vec3<f32>(0.26) + beam_caustic * (1.85 * macro_shaft), near_focus);
     let water_path = max(-pos.y, 0.0) * 0.55 + t * 0.35;
     let spectral_atten = exp(-vec3<f32>(0.095, 0.032, 0.018) * min(water_path, 36.0));
     return caustic_focus * spectral_atten;
@@ -86,6 +97,17 @@ fn zp_light_colour(light_elevation: f32) -> vec3<f32> {
     let moon = vec3<f32>(0.28, 0.38, 0.68) * 0.032;
     let body_weights = zn_celestial_weights(frame.sun_direction.y, frame.moon_direction.y);
     return moon * body_weights.y + sun * body_weights.x;
+}
+
+// Underwater sun/moon shaft colour: preserves warm-aqua sunlit rays by day and adds crisp cool-blue/silver lunar shafts at night.
+fn zp_underwater_celestial_light(light_elevation: f32) -> vec3<f32> {
+    let base = zp_light_colour(light_elevation);
+    let body_weights = zn_celestial_weights(frame.sun_direction.y, frame.moon_direction.y);
+    var moon_boost = vec3<f32>(0.0);
+    if (body_weights.y > 0.0 && frame.moon_direction.y > 0.0) {
+        moon_boost = vec3<f32>(0.24, 0.44, 0.76) * (0.28 * body_weights.y) * smoothstep(0.0, 0.20, frame.moon_direction.y);
+    }
+    return (base + moon_boost) * ZP_WATER_LIGHT;
 }
 
 // World-axes unit direction of the sky at `uv` for the bobbed projection (see the header).
@@ -131,7 +153,8 @@ fn zp_shadow_lit(pos: vec3<f32>, blur: f32, angle: f32) -> vec3<f32> {
                     let max_c = max(max(sc.r, sc.g), max(sc.b, 1e-3));
                     let chroma = sc.rgb / max_c;
                     let tint = mix(vec3<f32>(1.0), mix(chroma, sc.rgb * 1.6, 0.25), clamp(sc.a * 1.5, 0.55, 0.98));
-                    return vec3<f32>(solid) * mix(tint * 3.6, vec3<f32>(1.0), trans);
+                    let color_boost = 5.2;
+                    return vec3<f32>(solid) * mix(tint * color_boost, vec3<f32>(1.0), trans);
                 }
             }
         }
@@ -148,7 +171,7 @@ fn zp_shadow_lit(pos: vec3<f32>, blur: f32, angle: f32) -> vec3<f32> {
     return vec3<f32>(sum * 0.5);
 }
 
-// Under water: the former single-scattering march, unchanged (blurred ray, caustic beams, spectral absorption).
+// Under water: single-scattering march with tight angular jitter, caustic light curtains, spectral absorption and water-column height fade.
 fn zp_underwater_shafts(input: PostInput, dir_in: vec3<f32>, ray_len: f32, jitter: f32, light_dir: vec3<f32>, gate: f32, d: f32) -> vec3<f32> {
     // Angular blur of the ray, perpendicular to it; the per-pixel offsets average out in compose's 4x4 box.
     let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir_in.y) > 0.99);
@@ -161,6 +184,11 @@ fn zp_underwater_shafts(input: PostInput, dir_in: vec3<f32>, ray_len: f32, jitte
     let n = f32(steps);
     var lit_density = vec3<f32>(0.0);
     let refr_light = zp_underwater_refracted_dir(light_dir);
+    let ref_y = select(
+        max(frame.camera_position.y + 4.0, ZP_SEA_LEVEL),
+        max(frame.water_plane, frame.camera_position.y + 0.5),
+        frame.has_reflection != 0u && frame.water_plane >= frame.camera_position.y - 0.5,
+    );
     if gate > 0.001 {
         for (var i = 0; i < steps; i = i + 1) {
             let u = (f32(i) + jitter) / n;
@@ -171,17 +199,19 @@ fn zp_underwater_shafts(input: PostInput, dir_in: vec3<f32>, ray_len: f32, jitte
             var lit = zp_shadow_lit(pos, 1.0, pcf_angle + f32(i) * 2.399963);
             lit = mix(lit, vec3<f32>(ZP_WATER_LIT_MID), ZP_WATER_LIT_PULL);
             lit = lit * zp_underwater_beam(world_pos, pos, t, refr_light);
-            let density = min(exp(-max(world_pos.y - ZP_SEA_LEVEL, 0.0) * ZP_HEIGHT_FALLOFF), 1.5);
+            let surface_env = exp(-max(world_pos.y - ref_y, 0.0) * 0.35);
+            let up_atten = exp(-max(pos.y - 8.0, 0.0) * 0.14);
+            let density = min(surface_env * up_atten, 1.5);
             lit_density = lit_density + lit * (density * dt);
         }
     }
-    let sigma = mix(ZP_SIGMA_CLEAR, ZP_SIGMA_RAIN, frame.rain);
+    let sigma = mix(ZP_SIGMA_WATER_CLEAR, ZP_SIGMA_WATER_RAIN, frame.rain);
     let cos_uw = dot(ray_dir, refr_light);
-    let phase = min(mix(zp_hg(cos_uw, 0.68), zp_hg(cos_uw, -0.18), 0.16) * 4.0 * ZP_PI, 4.5);
-    let surface_scale = select(0.38, 0.68, d > 0.0);
-    let light = zp_light_colour(light_dir.y) * gate * ZP_WATER_LIGHT;
+    let phase = min(mix(zp_hg(cos_uw, 0.72), zp_hg(cos_uw, 0.22), 0.35) * 4.0 * ZP_PI + 0.35, 4.8);
+    let surface_scale = select(0.95, 1.0, d > 0.0);
+    let light = zp_underwater_celestial_light(light_dir.y) * gate;
     let raw_rgb = light * lit_density * (sigma * phase * volumetric_light * surface_scale);
-    return min(raw_rgb / (1.0 + zn_luma(raw_rgb) * 1.8), vec3<f32>(2.5));
+    return min(raw_rgb / (1.0 + zn_luma(raw_rgb) * 0.90), vec3<f32>(1.65));
 }
 
 // Rolling ground fog: two octaves of 3D value noise drifting with the wind (own choice), 0.35..1.65.
@@ -205,7 +235,7 @@ fn zp_fog_noise(p: vec3<f32>) -> f32 {
 fn zp_fog_patches(world: vec3<f32>, t: f32) -> f32 {
     let drift = zn_water_mist_drift(frame.time) * 3.0;
     let q = vec3<f32>(world.x * 0.018 + drift.x, world.y * 0.05, world.z * 0.018 + drift.y);
-    let n = zp_fog_noise(q) * 0.65 + zp_fog_noise(q * 2.7 + vec3<f32>(11.3, 4.1, 7.7)) * 0.35;
+    let n = zp_fog_noise(q);
     // Fade the patches out with distance, where one step spans many of them.
     return mix(1.0, 0.35 + 1.3 * smoothstep(0.25, 0.75, n), 1.0 - smoothstep(120.0, 260.0, t));
 }
@@ -235,7 +265,8 @@ fn zp_air_shafts(ray_dir: vec3<f32>, ray_len: f32, shadow_len: f32, surface: f32
         let world = frame.camera_position + pos;
         let lit = zp_shadow_lit(pos, 0.0, pcf_angle + f32(i) * 2.399963);
         if max(lit.r, max(lit.g, lit.b)) <= 0.0 { continue; }
-        let haze = medium.haze * zn_atmo_profile(world.y, ZN_ATMO_HAZE_H);
+        let near_dust = (0.45e-4 + 1.0e-4 * min(atmospheric_fog, 1.0)) * (1.0 - smoothstep(14.0, 34.0, t)) * smoothstep(0.0, 0.05, atmospheric_fog);
+        let haze = medium.haze * zn_atmo_profile(world.y, ZN_ATMO_HAZE_H) + near_dust;
         let ground = medium.ground * zn_atmo_profile(world.y, ZN_ATMO_GROUND_H) * zp_fog_patches(world, t);
         let air = ZN_ATMO_AIR * (medium.air * zn_atmo_profile(world.y, ZN_ATMO_AIR_H));
         let scatter = vec3<f32>((haze + ground) * mie_phase) + air * air_phase;

@@ -64,6 +64,8 @@ fn mat_rt_block_light(
     var specular = vec3<f32>(0.0);
     let rough = clamp(surf.roughness, 0.22, 0.9);
     let ndotv = max(dot(N, V), 1e-4);
+    let allow_spec = pbr_specular && surf.smoothness > 0.22;
+    let spec_fade = smoothstep(0.22, 0.55, surf.smoothness);
     for (var i = 0u; i < near.y; i++) {
         let source = ray_light(ray_light_at(near.x + i));
         if source.level <= 0.0 { continue; }
@@ -105,11 +107,13 @@ fn mat_rt_block_light(
         if visible <= 0.0 { continue; }
         let shadow = visible / f32(taps);
         diffuse += radiance * (ndotl * shadow);
-        let H = normalize(V + direction);
-        let ndoth = max(dot(N, H), 0.0);
-        let F = zn_fresnel_schlick(max(dot(V, H), 0.0), surf.f0);
-        let spec = F * (mat_d_ggx(ndoth, rough) * mat_g_smith_ggx(ndotv, ndotl, rough)) / max(4.0 * ndotv * ndotl, 1e-4);
-        specular += min(spec * radiance * (ndotl * shadow), vec3<f32>(1.6));
+        if allow_spec {
+            let H = mat_safe_normalize(V + direction);
+            let ndoth = max(dot(N, H), 0.0);
+            let F = zn_fresnel_schlick(max(dot(V, H), 0.0), surf.f0);
+            let spec = F * (mat_d_ggx(ndoth, rough) * mat_g_smith_ggx(ndotv, ndotl, rough)) / max(4.0 * ndotv * ndotl, 1e-4);
+            specular += min(spec * radiance * (ndotl * shadow) * spec_fade, vec3<f32>(1.6));
+        }
     }
     // Vanilla's light that no listed source explains (lava, a source past the grid) stays vanilla.
     let vanilla_level = clamp(light_x, 0.0, 1.0) * 15.0;

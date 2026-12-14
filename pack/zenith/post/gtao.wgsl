@@ -1,4 +1,4 @@
-// src: Jimenez, Wu, Pesce, Jarosz 2016 (GTAO); Schied et al., HPG 2017 (temporal reprojection and rejection); Horizon Shader API 0.2 kept textures.
+// src: Jimenez, Wu, Pesce, Jarosz 2016 (GTAO & §3.2 thin-occluder thickness heuristic); Schied et al., HPG 2017 (temporal reprojection and rejection); Horizon Shader API 0.2 kept textures & scene_surface solid depth.
 // Pass 1: ground-truth ambient occlusion at half of 1080p -> kept target `ao`.
 //
 // Algorithm: J. Jimenez, X. Wu, A. Pesce, A. Jarosz, "Practical Realtime Strategies for Accurate Indirect
@@ -8,10 +8,11 @@
 // The slice plane is built from the view vector and the 3D direction of the slice's screen direction,
 // so no view-space handedness is assumed. Distance falloff of a sample's weight toward the radius is
 // a linear ramp (own choice). Noise: a 4x4 ordered pattern for the slice angles (Bayer, 1973) plus IGN
-// for the step offsets (zn_ign), removed by the 4x4 bilateral box in compose.wgsl.
+// for the step offsets (zn_ign), removed by the 3x3 depth-and-normal bilateral filter in compose.wgsl.
 //
 // Output: r = visibility 0..1, g = distance of the point from the camera in blocks (60000 for the sky),
-// which compose.wgsl uses as the bilateral weight.
+// b = quantized surface normal key `zp_ao_normal_key(n)` (0 when no solid surface is present),
+// which compose.wgsl uses as bilateral edge-stopping weights.
 
 override ao_strength: f32 = 1.0;
 override temporal_ao: bool = false;
@@ -21,8 +22,8 @@ override quality_mode: u32 = 1u;     // 0 = Performance, 1 = Balanced, 2 = Quali
 // Slices and steps per slice by mode (own choices): 2x4, 3x6, 4x8.
 const ZP_SLICES_BY_MODE: vec4<i32> = vec4<i32>(2, 3, 4, 8);
 const ZP_STEPS_BY_MODE: vec4<i32> = vec4<i32>(4, 6, 8, 12);
-const ZP_RADIUS: f32 = 1.5;          // world-space radius, blocks
-const ZP_FALLOFF_FROM: f32 = 0.6;    // samples nearer than this fraction of the radius count fully
+const ZP_RADIUS: f32 = 1.25;         // world-space radius, blocks
+const ZP_FALLOFF_FROM: f32 = 0.45;   // samples nearer than this fraction of the radius count fully
 const ZP_MAX_RADIUS_PX: f32 = 96.0;  // cap of the screen-space radius, in pixels of the world's picture
 const ZP_MIN_RADIUS_PX: f32 = 2.0;
 const ZP_PI: f32 = 3.14159265;
@@ -112,6 +113,13 @@ fn zp_ao_normal_key(normal: vec3<f32>) -> f32 {
     return f32(q.x + q.y * 8u + q.z * 64u);
 }
 
+fn zp_ao_solid_tap(uv: vec2<f32>) -> vec2<f32> {
+    let dims = vec2<i32>(textureDimensions(scene_surface));
+    let t = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
+    let s = bitcast<vec4<f32>>(textureLoad(scene_surface, t, 0));
+    return vec2<f32>(s.w, select(0.0, 1.0, s.z > 0.5 && s.z < 1.5));
+}
+
 fn post(input: PostInput) -> vec4<f32> {
     let uv = input.uv;
     let d = depth_at(uv);
@@ -142,8 +150,8 @@ fn post(input: PostInput) -> vec4<f32> {
     // dark cloud around each plant/step. Optical haze already supplies depth.
     let radius = ZP_RADIUS * mix(1.0, 0.4, water);
     let radius_px = min(radius * focal_px / dist, ZP_MAX_RADIUS_PX);
-    if (radius_px < ZP_MIN_RADIUS_PX) {
-        return vec4<f32>(1.0, dist, 0.0, 0.0);
+    if (radius_px < ZP_MIN_RADIUS_PX || dist >= 40.0) {
+        return vec4<f32>(1.0, dist, zp_ao_normal_key(n), 0.0);
     }
 
     let noise_pixel = input.uv * frame.resolution * 0.5;
@@ -194,21 +202,31 @@ fn post(input: PostInput) -> vec4<f32> {
 
             let uv_a = (floor(uv * res + o) + vec2<f32>(0.5)) / res;
             if (all(uv_a > vec2<f32>(0.0)) && all(uv_a < vec2<f32>(1.0))) {
-                let da = depth_at(uv_a);
-                if (da > 0.0) {
-                    let delta = view_position(uv_a, da) - p;
+                let tap_a = zp_ao_solid_tap(uv_a);
+                if (tap_a.x > 0.0) {
+                    let delta = view_position(uv_a, tap_a.x) - p;
                     let len = max(length(delta), 1e-4);
-                    let w = clamp((radius - len) / falloff_range, 0.0, 1.0);
+                    let h_n = dot(delta, n);
+                    let step_w = smoothstep(0.06, 0.22, h_n);
+                    let thin_w = 1.0 - smoothstep(0.32, 0.90, max(dot(delta, v), 0.0)) * 0.72;
+                    let fol_w = mix(1.0, 0.18, tap_a.y);
+                    let rad_w = clamp((radius - len) / falloff_range, 0.0, 1.0);
+                    let w = rad_w * rad_w * step_w * thin_w * fol_w;
                     hc_pos = max(hc_pos, mix(cos(ang_n + ZP_HALF_PI), dot(delta, v) / len, w));
                 }
             }
             let uv_b = (floor(uv * res - o) + vec2<f32>(0.5)) / res;
             if (all(uv_b > vec2<f32>(0.0)) && all(uv_b < vec2<f32>(1.0))) {
-                let db = depth_at(uv_b);
-                if (db > 0.0) {
-                    let delta = view_position(uv_b, db) - p;
+                let tap_b = zp_ao_solid_tap(uv_b);
+                if (tap_b.x > 0.0) {
+                    let delta = view_position(uv_b, tap_b.x) - p;
                     let len = max(length(delta), 1e-4);
-                    let w = clamp((radius - len) / falloff_range, 0.0, 1.0);
+                    let h_n = dot(delta, n);
+                    let step_w = smoothstep(0.06, 0.22, h_n);
+                    let thin_w = 1.0 - smoothstep(0.32, 0.90, max(dot(delta, v), 0.0)) * 0.72;
+                    let fol_w = mix(1.0, 0.18, tap_b.y);
+                    let rad_w = clamp((radius - len) / falloff_range, 0.0, 1.0);
+                    let w = rad_w * rad_w * step_w * thin_w * fol_w;
                     hc_neg = max(hc_neg, mix(cos(ang_n - ZP_HALF_PI), dot(delta, v) / len, w));
                 }
             }
@@ -225,12 +243,12 @@ fn post(input: PostInput) -> vec4<f32> {
         visibility = visibility + proj_len * (arc_neg + arc_pos);
     }
     visibility = clamp(visibility / f32(zp_slices), 0.0, 1.0);
-    if (is_foliage) {
-        visibility = mix(1.0, visibility, 0.22);
-    }
+    let dist_ao_w = 1.0 - smoothstep(18.0, 40.0, dist);
+    let foliage_ao_w = 0.12 * (1.0 - smoothstep(12.0, 28.0, dist));
+    visibility = mix(1.0, visibility, select(dist_ao_w, foliage_ao_w, is_foliage));
     if accumulate {
         let medium = f32(frame.eye_in) + 1.0;
         return vec4<f32>(zp_ao_history(visibility, p, n, medium), dist, zp_ao_normal_key(n), medium);
     }
-    return vec4<f32>(visibility, dist, 0.0, 0.0);
+    return vec4<f32>(visibility, dist, zp_ao_normal_key(n), 0.0);
 }

@@ -6,8 +6,8 @@ const ZP_LUT_PI: f32 = 3.141592654;
 const ZP_SKY_GROUND: f32 = 6360.0;
 const ZP_SKY_TOP: f32 = 6460.0;
 const ZP_RAYLEIGH: vec3<f32> = vec3<f32>(5.802e-3, 13.558e-3, 33.100e-3);
-const ZP_MIE_SCAT: vec3<f32> = vec3<f32>(3.996e-3);
-const ZP_MIE_EXT: vec3<f32> = vec3<f32>(4.440e-3);
+const ZP_MIE_SCAT: vec3<f32> = vec3<f32>(0.0022);
+const ZP_MIE_EXT: vec3<f32> = vec3<f32>(0.00245);
 const ZP_OZONE: vec3<f32> = vec3<f32>(0.36e-3, 0.68e-3, 0.05e-3);
 
 fn zp_lut_atmosphere_exit(r: f32, mu: f32) -> f32 {
@@ -91,7 +91,7 @@ fn zp_lut_eval_overworld_sky(dir: vec3<f32>) -> vec3<f32> {
         * ((1.0 - g2) * (1.0 + cos_t * cos_t))
         / ((2.0 + g2) * pow(max(1.0 + g2 - 2.0 * g * cos_t, 1e-4), 1.5));
 
-    let sun_scatter = (scatter_r * phase_r + scatter_m * phase_m) * (14.0 * twilight_w);
+    let sun_scatter = (scatter_r * phase_r + scatter_m * phase_m) * (12.0 * twilight_w);
 
     // Horizon-to-zenith night airglow and cool moonlit scatter matching Zenith night sky contrast.
     let horiz = pow(1.0 - clamp(dir.y, 0.0, 1.0), 3.0);

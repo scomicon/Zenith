@@ -1,4 +1,4 @@
-// src: Jimenez 2014, Next Generation Post Processing in Call of Duty Advanced Warfare (tent upsample, energy-conserving bloom mix); Burt and Adelson 1983 (binomial kernel)
+// src: Jimenez 2014, Next Generation Post Processing in Call of Duty Advanced Warfare (tent upsample, energy-conserving bloom mix); Burt and Adelson 1983 (binomial kernel); T. Lottes, AMD FidelityFX CAS, 2019 (contrast-adaptive sharpening).
 // Pass 8 (last): bloom composite and colour grade. Draws at the window's size; the tonemap stage follows.
 //
 // Bloom: three levels, bloom_a (1/2) and bloom_b (1/4) written by bloom_down_a / bloom_down_b, and the widest
@@ -15,9 +15,11 @@
 // Histogram adaptation multiplies the linear image here. Manual EV stays in the tonemap stage.
 
 override bloom: f32 = 1.0;
-override saturation: f32 = 1.05;
+override saturation: f32 = 1.06;
 override auto_exposure: bool = true;
 override histogram_exposure: bool = true;
+override taa: bool = true;
+override fxaa: bool = true;
 
 // Underwater grade (switched immediately on frame.eye_in == 1u to match Horizon's instant water fog/environment switch). Vanilla fogs the world with the biome's
 // water fog colour, default #050533: a saturated deep blue that turns the whole picture violet-blue, while sky/vlight
@@ -39,7 +41,7 @@ const ZP_UW_VERT_SURFACE_TINT: vec3<f32> = vec3<f32>(0.96, 1.04, 1.02);
 const ZP_UW_VIGNETTE: f32 = 0.06; // own choice: subtle edge depth, without blackening the seabed
 const ZP_UW_VIGNETTE_TINT: vec3<f32> = vec3<f32>(0.82, 0.94, 1.04);
 
-const ZP_BLOOM_MIX: f32 = 0.08;   // additive highlight gain at bloom = 1 (own choice)
+const ZP_BLOOM_MIX: f32 = 0.12;    // additive highlight gain at bloom = 1 (own choice)
 
 fn zp_tent_b(uv: vec2<f32>) -> vec3<f32> {
     let t = 1.0 / vec2<f32>(textureDimensions(bloom_b));
@@ -125,8 +127,59 @@ fn zp_powder_snow(colour: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     return mix(colour * vec3<f32>(0.86, 0.94, 1.03), haze * (0.81 + ice), 0.10 + frost * 0.54);
 }
 
+fn zp_cas_sharpen(input: PostInput, center: vec3<f32>) -> vec3<f32> {
+    if !(taa || fxaa) || input.depth <= 0.0 || frame.dimension == 1 {
+        return center;
+    }
+    let dist = length(view_position(input.uv, input.depth));
+    let dims = vec2<i32>(textureDimensions(previous));
+    let step_uv = max(1.0 / max(vec2<f32>(dims), vec2<f32>(1.0)), 1.0 / max(frame.resolution, vec2<f32>(1.0)));
+    let uv_n = clamp(input.uv - vec2<f32>(0.0, step_uv.y), vec2<f32>(0.0), vec2<f32>(1.0));
+    let uv_s = clamp(input.uv + vec2<f32>(0.0, step_uv.y), vec2<f32>(0.0), vec2<f32>(1.0));
+    let uv_w = clamp(input.uv - vec2<f32>(step_uv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0));
+    let uv_e = clamp(input.uv + vec2<f32>(step_uv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0));
+    let dn = depth_at(uv_n);
+    let ds = depth_at(uv_s);
+    let dw = depth_at(uv_w);
+    let de = depth_at(uv_e);
+    if dn <= 0.0 || ds <= 0.0 || dw <= 0.0 || de <= 0.0 {
+        return center;
+    }
+    let dz_n = abs(length(view_position(uv_n, dn)) - dist);
+    let dz_s = abs(length(view_position(uv_s, ds)) - dist);
+    let dz_w = abs(length(view_position(uv_w, dw)) - dist);
+    let dz_e = abs(length(view_position(uv_e, de)) - dist);
+    let max_dz = max(max(dz_n, dz_s), max(dz_w, dz_e));
+    let edge_guard = 1.0 - smoothstep(0.25 + 0.015 * dist, 0.65 + 0.035 * dist, max_dz);
+    let strength = mix(0.32, 0.18, smoothstep(18.0, 96.0, dist)) * edge_guard;
+    if strength <= 0.005 {
+        return center;
+    }
+    let cell = clamp(vec2<i32>(input.pixel), vec2<i32>(0), dims - 1);
+    let n = max(textureLoad(previous, max(cell - vec2<i32>(0, 1), vec2<i32>(0)), 0).rgb, vec3<f32>(0.0));
+    let s = max(textureLoad(previous, min(cell + vec2<i32>(0, 1), dims - 1), 0).rgb, vec3<f32>(0.0));
+    let w = max(textureLoad(previous, max(cell - vec2<i32>(1, 0), vec2<i32>(0)), 0).rgb, vec3<f32>(0.0));
+    let e = max(textureLoad(previous, min(cell + vec2<i32>(1, 0), dims - 1), 0).rgb, vec3<f32>(0.0));
+
+    // Perceptual HDR domain prevents bright edge overshoot or ringing.
+    let rc = center / (1.0 + min(zn_luma(center), 1.0e4));
+    let rn = n / (1.0 + min(zn_luma(n), 1.0e4));
+    let rs = s / (1.0 + min(zn_luma(s), 1.0e4));
+    let rw = w / (1.0 + min(zn_luma(w), 1.0e4));
+    let re = e / (1.0 + min(zn_luma(e), 1.0e4));
+
+    let mn = min(rc, min(min(rn, rs), min(rw, re)));
+    let mx = max(rc, max(max(rn, rs), max(rw, re)));
+    let amp = clamp(min(mn, vec3<f32>(1.0) - mx) / max(mx, vec3<f32>(1e-4)), vec3<f32>(0.0), vec3<f32>(1.0));
+    let weight = sqrt(amp) * (-0.16 * strength);
+    let sharp_r = clamp((rc + (rn + rs + rw + re) * weight) / max(vec3<f32>(1.0) + 4.0 * weight, vec3<f32>(1e-3)), mn, mx);
+    let lr = min(zn_luma(sharp_r), 0.9999);
+    return max(sharp_r / (1.0 - lr), vec3<f32>(0.0));
+}
+
 fn post(input: PostInput) -> vec4<f32> {
     var colour = max(input.color.rgb, vec3<f32>(0.0));
+    colour = zp_cas_sharpen(input, colour);
     colour = zp_optics_blur(input, colour);
 
     if (bloom > 0.0) {
@@ -149,7 +202,7 @@ fn post(input: PostInput) -> vec4<f32> {
         let exposure = zp_shared[0];
         let vision = 1.0 - clamp(max(frame.night_vision, max(frame.blindness, frame.darkness)), 0.0, 1.0);
         let medium = select(0.0, select(0.18, 1.0, frame.eye_in == 0u), frame.eye_in <= 1u);
-        let adapted_ev = select(clamp(exposure.r, -1.75, 1.15), clamp(exposure.r, -1.75, 0.20), frame.eye_in == 1u);
+        let adapted_ev = select(clamp(exposure.r, -1.85, 0.55), clamp(exposure.r, -1.85, 0.20), frame.eye_in == 1u);
         colour *= exp2(adapted_ev * vision * medium);
     }
     return vec4<f32>(zp_apply_mood(colour, color_mood), 1.0);

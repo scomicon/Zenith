@@ -28,6 +28,28 @@ function replaceOnce(file, from, to) {
 
 const manifest = 'horizon-shaders.toml';
 replaceOnce(manifest, 'id = "zenith"\nname = "Zenith"', 'id = "zenith_rt"\nname = "Zenith RT"');
+{
+  const baseText = read(source, manifest);
+  const tagCount = (baseText.match(/^\[\[tags\]\]/gm) ?? []).length;
+  if (tagCount !== 19) {
+    throw new Error(`Expected 19 base [[tags]] before stained_glass (bit 19), got ${tagCount}`);
+  }
+}
+replaceOnce(
+  manifest,
+  '[[tags]]\nid = "honey"\nsprites = ["block/honey_block_*"]\n',
+  `[[tags]]
+id = "honey"
+sprites = ["block/honey_block_*"]
+
+[[tags]]
+id = "stained_glass"
+sprites = [
+    "block/*_stained_glass",
+    "block/*_stained_glass_pane_top",
+]
+`,
+);
 replaceOnce(manifest, '[frame]', '[ray_tracing]\nlights = true\n\n[frame]');
 replaceOnce(manifest, 'description = "Physically-minded shader pack: shadows, GTAO, volumetric light, bloom, own sky and tone curve."',
   'description = "Zenith with hardware ray-traced reflections, directional shadows and two-bounce diffuse lighting."');

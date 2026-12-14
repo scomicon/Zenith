@@ -1,4 +1,4 @@
-// src: Morgan McGuire & Michael Mara, "Efficient GPU Screen-Space Ray Tracing", JCGT 3(4), 2014 (view-space ray march and binary-search refinement concept); Christophe Schlick, Eurographics 1994 (Fresnel); Jorge Jimenez, SIGGRAPH 2014 (IGN ray jitter); Horizon Shader API 0.2 (PostInput, surface_at, view_position, depth_at, previous).
+// src: Morgan McGuire & Michael Mara, "Efficient GPU Screen-Space Ray Tracing", JCGT 3(4), 2014 (view-space ray march and binary-search refinement concept); Christophe Schlick, Eurographics 1994 & Sébastien Lagarde, 2011 (roughness-attenuated Fresnel); Jorge Jimenez, SIGGRAPH 2014 (IGN ray jitter); Horizon Shader API 0.2 (PostInput, surface_at, view_position, depth_at, previous).
 // Pass 4: Screen-Space Reflections (SSR) on smooth metals, gems, polished blocks & rain puddles.
 
 override ssr_enabled: bool = true;
@@ -63,7 +63,7 @@ fn post(input: PostInput) -> vec4<f32> {
     }
 
     let surf = surface_at(vec2<i32>(input.pixel));
-    if (!surf.present || surf.smoothness < select(0.38, 0.30, ssr_glossy)) {
+    if (!surf.present || surf.smoothness < select(0.46, 0.36, ssr_glossy)) {
         return vec4<f32>(0.0);
     }
 
@@ -148,7 +148,9 @@ fn post(input: PostInput) -> vec4<f32> {
                 let thickness = clamp(0.16 + dt * 0.85, 0.16, 0.72);
                 if (delta > -0.02 && delta < thickness && (!prev_behind || delta < 0.25) && dot(S - P, N) > 0.05) {
                     let hit_surf = surface_at(vec2<i32>(ray_uv * dims));
-                    let front_face = !hit_surf.present || dot(normalize(hit_surf.normal), Rm) <= 0.20;
+                    let allow_non_surface = surf.smoothness >= 0.74 || surf.data < -0.05;
+                    let front_face = (!hit_surf.present && allow_non_surface)
+                        || (hit_surf.present && dot(hit_surf.normal, hit_surf.normal) > 1e-6 && dot(normalize(hit_surf.normal), Rm) <= 0.20);
                     if (front_face) {
                         hit = true;
                         hit_uv = ray_uv;
@@ -206,7 +208,8 @@ fn post(input: PostInput) -> vec4<f32> {
                   * smoothstep(1.0, 0.90, sample_uv.x)
                   * smoothstep(0.0, 0.14, sample_uv.y)
                   * smoothstep(1.0, 0.82, sample_uv.y);
-    let refl_w = smoothstep(select(0.42, 0.30, ssr_glossy), 0.90, surf.smoothness) * edge_fade * dist_fade * dir_fade * select(0.20, 1.0, hit);
+    let sky_refl_scale = select(smoothstep(0.84, 0.95, surf.smoothness) * 0.14, 1.0, hit);
+    let refl_w = smoothstep(select(0.48, 0.36, ssr_glossy), 0.90, surf.smoothness) * edge_fade * dist_fade * dir_fade * sky_refl_scale;
     if (refl_w <= 0.001) {
         return vec4<f32>(0.0);
     }
@@ -221,14 +224,17 @@ fn post(input: PostInput) -> vec4<f32> {
         let base_lum = max(zn_luma(base), 0.015);
         let chroma_tint = clamp(base / base_lum, vec3<f32>(0.40), vec3<f32>(1.50));
         let metal_tint = mix(vec3<f32>(0.88), chroma_tint, 0.78);
-        let f_metal = zn_fresnel_schlick(ndotv, metal_tint * 0.65);
+        let f0_m = metal_tint * 0.65;
+        let f_max_m = max(vec3<f32>(surf.smoothness), f0_m);
+        let f_metal = f0_m + (f_max_m - f0_m) * zn_pow5(1.0 - clamp(ndotv, 0.0, 1.0));
         let k_metal = clamp(f_metal * refl_w * 0.52 * metallic, vec3<f32>(0.0), vec3<f32>(0.55));
         out_col = mix(base, hit_col * metal_tint, k_metal);
     } else {
         let f0 = select(vec3<f32>(0.04), vec3<f32>(0.16), is_gem);
-        let F = zn_fresnel_schlick(ndotv, f0);
+        let f_max = max(vec3<f32>(surf.smoothness), f0);
+        let F = f0 + (f_max - f0) * zn_pow5(1.0 - clamp(ndotv, 0.0, 1.0));
         let k_refl = clamp(F * refl_w * select(0.65, 0.85, is_gem), vec3<f32>(0.0), vec3<f32>(0.55));
-        out_col = base * (vec3<f32>(1.0) - k_refl * 0.55) + hit_col * k_refl;
+        out_col = mix(base, hit_col, k_refl);
     }
 
     let reflection_delta = out_col - base;

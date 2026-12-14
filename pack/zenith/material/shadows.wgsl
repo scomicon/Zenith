@@ -102,11 +102,13 @@ fn mat_sample_shadows(
     }
 
     // Normal-offset bias scaled by texel footprint and shadow-map distortion expansion.
+    let cam_dist = length(cam_pos);
     let texel_world = max(frame.shadow_center_texel, 0.01);
     let k = frame.shadow_distortion;
-    let distort_scale = 1.0 + 2.2 * clip_dist * k;
+    let distort_u = 1.0 + (clip_dist * k) / max(1.0 - k, 0.14);
+    let distort_scale = min(distort_u * distort_u, 3.6);
     let slope_factor = clamp(1.0 - ndotl, 0.08, 1.0);
-    let normal_bias = texel_world * distort_scale * (0.45 + 1.35 * slope_factor);
+    let normal_bias = texel_world * distort_scale * (0.38 + 1.05 * slope_factor);
     let light_bias = texel_world * distort_scale * 0.25;
     let biased_pos = cam_pos + geom_normal * normal_bias + light_dir * light_bias;
 
@@ -124,7 +126,7 @@ fn mat_sample_shadows(
     let sv_z_len = max(length(sv_z), 1e-6);
     let sv_z_n = dot(sv_z / sv_z_len, geom_normal);
     let denom_z = select(-1.0, 1.0, sv_z_n >= 0.0) * max(abs(sv_z_n), 0.25);
-    let plane_w = select(smoothstep(0.12, 0.35, ndotl), 0.0, is_translucent);
+    let plane_w = select(smoothstep(0.12, 0.35, ndotl) * (1.0 - smoothstep(28.0, 64.0, cam_dist)), 0.0, is_translucent);
     let dz_dc = vec2<f32>(
         (-dot(sv_x / sv_x_len, geom_normal) / (denom_z * sv_x_len)) * sv_z_len,
         (-dot(sv_y / sv_y_len, geom_normal) / (denom_z * sv_y_len)) * sv_z_len,
@@ -139,8 +141,8 @@ fn mat_sample_shadows(
     let rot_angle = zn_ign(screen_uv * frame.resolution, 0u) * 6.2831853;
 
     // Determine blocker search & PCF tap counts from quality override.
-    var search_taps: i32 = 8;
-    var tap_count: i32 = 10;
+    var search_taps: i32 = 4;
+    var tap_count: i32 = 8;
     var max_texels: f32 = shadow_softness * 4.4;
     if shadow_filter_quality == 0u {
         search_taps = 4;
@@ -155,11 +157,12 @@ fn mat_sample_shadows(
         tap_count = 4;
     }
 
-    let base_radius = (shadow_softness * (1.0 + 0.35 * slope_factor)) / res;
+    let dist_soft = mix(0.82, 1.25, smoothstep(24.0, 72.0, cam_dist));
+    let base_radius = (shadow_softness * dist_soft * (1.0 + 0.35 * slope_factor)) / res;
     var filter_radius = base_radius;
-    let pcss_fade = 1.0 - smoothstep(28.0, 56.0, length(cam_pos));
+    let pcss_fade = 1.0 - smoothstep(24.0, 48.0, cam_dist);
     if shadow_pcss && pcss_fade > 0.01 {
-        let min_texels = shadow_softness * 0.45;
+        let min_texels = shadow_softness * 0.28;
         let search_radius = (max_texels * 1.15) / res;
         let sm_dims = vec2<i32>(textureDimensions(shadow_map));
         let blocker_eps = max(0.00006, (texel_world * distort_scale * 0.55) * sv_z_len);
@@ -192,7 +195,7 @@ fn mat_sample_shadows(
         var pcss_radius = min_texels / res;
         if blocker_count > 0 {
             let avg_dist = blocker_dist_sum / f32(blocker_count);
-            let penumbra_blocks = avg_dist * 0.036 * (shadow_softness / 1.35);
+            let penumbra_blocks = avg_dist * 0.024 * (shadow_softness / 1.35);
             let dist_expand = (clip_dist * k + 1.0 - k) / max(1.0 - k, 0.05);
             let local_texel = max(texel_world * pow(max(dist_expand, 0.25), 1.5), 0.01);
             let penumbra_texels = clamp(penumbra_blocks / local_texel, min_texels, max_texels);
@@ -245,12 +248,18 @@ fn mat_sample_shadows(
                 let world_p = cam_pos + frame.camera_position;
                 let caustic = mat_water_caustic(world_p, cam_pos, light_dir, water_col_blocks, frame.time);
                 let uw_sun_atten = exp(-vec3<f32>(0.18, 0.06, 0.03) * min(water_col_blocks, 18.0));
-                let base_water_tint = mix(vec3<f32>(0.62, 0.84, 0.94), sc.rgb * 1.25, 0.45);
+                let base_water_tint = mix(vec3<f32>(0.56, 0.80, 0.92), sc.rgb * 1.25, 0.45);
                 transmission = base_water_tint * uw_sun_atten * caustic;
             } else {
-                // Stained glass / translucent ice: colored transmission based on glass opacity.
-                let tint_color = mix(vec3<f32>(1.0), sc.rgb * 1.35, clamp(sc.a * 1.15, 0.25, 0.92));
-                transmission = tint_color * mix(1.0, 0.45, sc.a);
+                // Stained glass / translucent ice: chromatic transmission preserves saturated hues cleanly.
+                let max_c = max(max(sc.r, sc.g), max(sc.b, 1e-3));
+                let glass_chroma = sc.rgb / max_c;
+                let tint_color = mix(
+                    vec3<f32>(1.0),
+                    mix(glass_chroma * 1.15, sc.rgb * 1.65, 0.40),
+                    clamp(sc.a * 1.25, 0.35, 0.94),
+                );
+                transmission = tint_color * mix(1.0, 0.72, sc.a);
             }
 
             let colored_vis = solid_vis * mix(transmission, vec3<f32>(1.0), trans_vis);

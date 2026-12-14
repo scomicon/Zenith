@@ -1,5 +1,5 @@
-// src: Jerry Tessendorf, "Simulating Ocean Water", SIGGRAPH 2001 (wave superposition); Bruneton, Neyret & Holzschuch, Eurographics 2010 (scale-dependent ocean normals and roughness); Schlick 1994 and Karis 2013 (Fresnel and GGX); Beer-Lambert absorption; Horizon Shader API 0.2 (opaque depth/color and planar reflection).
-// Zenith Shader Pack — Water Shading (Multi-Directional Waves, Rain Ripples, Beer-Lambert Depth, True Refraction, Foam & Mirror Reflection)
+// src: Jerry Tessendorf, "Simulating Ocean Water", SIGGRAPH 2001 (wave superposition); Bruneton, Neyret & Holzschuch, Eurographics 2010 (scale-dependent ocean normals, roughness and effective Fresnel); Schlick 1994 and Karis 2013 (Fresnel and GGX); Beer-Lambert absorption; Horizon Shader API 0.2 (opaque depth/color and planar reflection).
+// Zenith Shader Pack — Water Shading (Multi-Directional & Domain-Warped Waves, Rain Ripples, Beer-Lambert Depth, True Refraction, Foam & Mirror Reflection)
 
 fn mat_water_rain_ripples_layer(p: vec2<f32>, t: f32) -> f32 {
     let base_cell = floor(p - vec2<f32>(0.5));
@@ -14,7 +14,7 @@ fn mat_water_rain_ripples_layer(p: vec2<f32>, t: f32) -> f32 {
             let d = length(p - center) - radius;
             let ring_mask = 1.0 - smoothstep(0.12, 0.24, abs(d));
             let env = smoothstep(0.0, 0.06, age) * (1.0 - age) * (1.0 - age) * exp(-d * d * 82.0) * ring_mask;
-            sum = sum + sin(d * 34.0) * env;
+            sum = sum + sin(d * 24.0) * env;
         }
     }
     return sum;
@@ -53,32 +53,47 @@ fn mat_water_height(xz: vec2<f32>, t: f32, storm: f32, detail_fade: f32, rain_w:
 
     var rain_rings = 0.0;
     if rain_w > 0.001 {
-        rain_rings = mat_water_rain_ripples(xz, t) * 0.34 * rain_w;
+        rain_rings = mat_water_rain_ripples(xz, t) * 0.22 * rain_w;
     }
 
     return swell + ripple * (1.0 + 0.45 * storm) + rain_rings;
 }
 
 fn mat_water_swell_blend(dist: f32) -> f32 {
-    return smoothstep(23.0, 77.0, dist);
+    return smoothstep(24.0, 84.0, dist);
 }
 
-// Analytic slopes of three long waves. The Gaussian approximates averaging a
-// sinusoid across one pixel, retaining long slopes after the fine ripples fade.
+// Analytic slopes of a 6-component domain-warped wave spectrum. The Gaussian approximates averaging
+// each sinusoid across one pixel footprint, keeping organic curved swells out to the horizon without aliasing.
 fn mat_water_band(xz: vec2<f32>, t: f32, k: vec2<f32>, amplitude: f32, footprint: f32) -> vec2<f32> {
-    let filter_width = footprint * 1.35;
-    let gain = exp(-dot(k, k) * filter_width * filter_width / 24.0);
+    let filter_width = footprint * 1.55;
+    let gain = exp(-dot(k, k) * filter_width * filter_width / 16.0);
     let phase = dot(k, xz) + t;
     return k * (amplitude * cos(phase) * gain);
 }
 
 fn mat_water_long_slope(xz: vec2<f32>, t: f32, footprint: f32, storm: f32) -> vec2<f32> {
     let speed = t * (1.0 + 0.35 * storm);
-    let groups = 0.72 + 0.28 * sin(dot(xz, vec2<f32>(0.071, -0.048)) + speed * 0.31);
-    let a = mat_water_band(xz, -speed * 0.93, vec2<f32>(0.18, 0.23), 0.43 * groups, footprint);
-    let b = mat_water_band(xz, speed * 1.29 + 1.1, vec2<f32>(-0.47, 0.18), 0.24, footprint);
-    let c = mat_water_band(xz, -speed * 1.67 + 2.3, vec2<f32>(0.42, -0.56), 0.12, footprint);
-    return (a + b + c) * (1.0 + storm * 0.24);
+    // Low-frequency spatial phase warping so distant swells curve naturally instead of forming straight zebra bands.
+    let warp_a = zn_noise2(xz * 0.045 + vec2<f32>(speed * 0.025, -speed * 0.018)) - 0.5;
+    let warp_b = zn_noise2(xz * 0.045 + vec2<f32>(19.4, 31.7) + vec2<f32>(-speed * 0.020, speed * 0.022)) - 0.5;
+    let warp_sin = vec2<f32>(
+        sin(xz.y * 0.048 + xz.x * 0.019 + speed * 0.22),
+        cos(xz.x * 0.044 - xz.y * 0.023 - speed * 0.19),
+    );
+    let warped_xz = xz + vec2<f32>(warp_a, warp_b) * 3.6 + warp_sin * 1.4;
+    let chop_xz = xz + vec2<f32>(-warp_b, warp_a) * 2.1 - warp_sin * 0.8;
+
+    let group_a = 0.65 + 0.35 * zn_noise2(xz * 0.032 + vec2<f32>(speed * 0.04, speed * 0.02));
+    let group_b = 0.72 + 0.28 * sin(dot(warped_xz, vec2<f32>(0.068, -0.051)) + speed * 0.31);
+
+    let s1 = mat_water_band(warped_xz, -speed * 0.93,       vec2<f32>(0.19, 0.155),  1.05 * group_a, footprint);
+    let s2 = mat_water_band(warped_xz,  speed * 1.24 + 1.1, vec2<f32>(-0.34, 0.21),  0.72 * group_b, footprint);
+    let s3 = mat_water_band(warped_xz, -speed * 1.58 + 2.3, vec2<f32>(0.37, -0.52),  0.44 * group_a, footprint);
+    let s4 = mat_water_band(chop_xz,    speed * 1.95 + 0.7, vec2<f32>(-0.88, -0.61), 0.24 * group_b, footprint);
+    let s5 = mat_water_band(chop_xz,   -speed * 2.35 + 3.4, vec2<f32>(1.48, 0.92),   0.13, footprint);
+    let s6 = mat_water_band(chop_xz,    speed * 2.85 + 1.9, vec2<f32>(-1.72, 2.21),  0.065, footprint);
+    return (s1 + s2 + s3 + s4 + s5 + s6) * (0.24 * (1.0 + storm * 0.24));
 }
 
 fn mat_water_wave_normal(world_pos: vec3<f32>, geom_n: vec3<f32>, sky_light: f32) -> vec3<f32> {
@@ -87,8 +102,9 @@ fn mat_water_wave_normal(world_pos: vec3<f32>, geom_n: vec3<f32>, sky_light: f32
     }
 
     let dist = length(world_pos - frame.camera_position);
-    let wave_fade = 1.0 - smoothstep(16.0, 80.0, dist);
-    let swell_blend = select(0.0, mat_water_swell_blend(dist), geom_n.y > 0.45 && frame.eye_in == 0u);
+    let is_top_air = geom_n.y > 0.45 && frame.eye_in == 0u;
+    let wave_fade = 1.0 - smoothstep(select(16.0, 28.0, is_top_air), select(80.0, 140.0, is_top_air), dist);
+    let swell_blend = select(0.0, mat_water_swell_blend(dist), is_top_air);
     if wave_fade <= 0.001 && swell_blend <= 0.001 {
         return geom_n;
     }
@@ -98,12 +114,13 @@ fn mat_water_wave_normal(world_pos: vec3<f32>, geom_n: vec3<f32>, sky_light: f32
     // a fixed 0.045-block derivative at the horizon. No fragment derivatives are
     // used here: the material dispatcher calls water in non-uniform control flow.
     let view = mat_safe_normalize(frame.camera_position - world_pos);
-    let footprint = (2.0 * dist) / max(frame.resolution.y * abs(frame.projection[1][1]) * max(abs(dot(geom_n, view)), 0.08), 1.0);
+    let footprint = (2.0 * dist) / max(frame.resolution.y * abs(frame.projection[1][1]) * max(abs(dot(geom_n, view)), 0.14), 1.0);
     let eps = clamp(max(0.045, footprint * 1.5), 0.045, 1.25);
     let xz = world_pos.xz + vec2<f32>(world_pos.y * 0.35);
-    let detail_fade = (1.0 - smoothstep(10.0, 44.0, dist)) * (1.0 - smoothstep(0.08, 0.40, footprint));
-    let rain_w = (1.0 - smoothstep(10.0, 28.0, dist))
+    let detail_fade = (1.0 - smoothstep(18.0, 76.0, dist)) * (1.0 - smoothstep(0.14, 0.65, footprint));
+    let rain_w = (1.0 - smoothstep(8.0, 24.0, dist))
         * smoothstep(0.02, 0.25, frame.rain)
+        * smoothstep(0.15, 0.25, frame.temperature)
         * smoothstep(0.65, 0.92, sky_light)
         * select(0.0, 1.0, geom_n.y > 0.45 && frame.dimension == 0);
 
@@ -136,8 +153,8 @@ fn mat_water_wave_normal(world_pos: vec3<f32>, geom_n: vec3<f32>, sky_light: f32
 // Underside of the water surface: attenuated ripple normal, Snell's window (~48.6 deg half-angle),
 // calm underwater total internal reflection outside the cone, and no GGX glint or sky-mirror bands.
 fn mat_water_underside_alpha(ndotv: f32, has_bg: bool, water_depth: f32, depth_opacity: f32) -> f32 {
-    let window_t = smoothstep(0.34, 0.68, ndotv);
-    let f_window = mat_fresnel_schlick_scalar(clamp((ndotv - 0.34) / 0.66, 0.0, 1.0), 0.0204);
+    let window_t = smoothstep(0.54, 0.72, ndotv);
+    let f_window = mat_fresnel_schlick_scalar(clamp((ndotv - 0.54) / 0.46, 0.0, 1.0), 0.0204);
     let window_alpha = select(0.68, 0.14, has_bg);
     let uw_alpha = mix(0.84, window_alpha, window_t * (1.0 - f_window));
     let shore_contact = select(1.0, smoothstep(0.0, 1.0, water_depth), has_bg);
@@ -175,9 +192,9 @@ fn mat_shade_water_underside(
 ) -> Surface {
     let ndotv = max(dot(N, V), 0.0);
     // Critical angle for water (IOR 1.333) -> air (IOR 1.0): cos(asin(1/1.333)) ~= 0.6614 (~48.6 deg).
-    // Soften across [0.34, 0.68] so shallow upward views transmit above-water trees and sky cleanly.
-    let window_t = smoothstep(0.34, 0.68, ndotv);
-    let f_window = mat_fresnel_schlick_scalar(clamp((ndotv - 0.34) / 0.66, 0.0, 1.0), 0.0204);
+    // Sharpen across [0.54, 0.72] to match sky/sky.wgsl's Snell window boundary.
+    let window_t = smoothstep(0.54, 0.72, ndotv);
+    let f_window = mat_fresnel_schlick_scalar(clamp((ndotv - 0.54) / 0.46, 0.0, 1.0), 0.0204);
 
     // Calm underwater total internal reflection (TIR) outside Snell's window: matches the water body
     // and underwater fog tone with subtle directional ripple shading, avoiding sky-gradient stripes.
@@ -219,10 +236,10 @@ fn mat_water_mirror_day_weight() -> f32 {
     // API 0.2's planar mirror renders vanilla's sky/sunrise and camera-dependent
     // fog_color with no depth/sky mask. Keep it off through dusk, dawn, and the
     // low-sun sunrise-fan band, fading smoothly into daylight reflections.
-    return select(1.0, smoothstep(0.08, 0.24, frame.sun_direction.y), frame.dimension == 0);
+    return select(1.0, smoothstep(0.05, 0.17, frame.sun_direction.y), frame.dimension == 0);
 }
 
-override atmospheric_fog: f32 = 1.0;
+override atmospheric_fog: f32 = 0.1;
 
 // A water surface supplies its own height when the mirror is disabled or tracks another lake.
 fn mat_water_surface_mist(input: MaterialInput, colour: vec4<f32>) -> vec4<f32> {
@@ -286,10 +303,12 @@ fn mat_shade_water(input: MaterialInput) -> Surface {
     let bg_depth = textureLoad(opaque_depth, depth_coord, 0);
 
     var water_depth: f32 = 16.0;
+    var water_col_depth: f32 = 16.0;
     var has_bg: bool = false;
     if bg_depth > 0.0001 {
         let bg_cam_pos = mat_world_from_depth(input.screen, bg_depth);
         water_depth = max(0.0, length(bg_cam_pos - input.position));
+        water_col_depth = abs(input.position.y - bg_cam_pos.y);
         has_bg = true;
     }
 
@@ -310,7 +329,7 @@ fn mat_shade_water(input: MaterialInput) -> Surface {
         + dyn_light;
 
     // 3. Beer-Lambert spectral absorption & water body scattering
-    let sigma = vec3<f32>(0.42, 0.14, 0.08) * water_absorption;
+    let sigma = vec3<f32>(0.50, 0.17, 0.095) * water_absorption;
     let transmittance = exp(-sigma * min(water_depth, 24.0));
     // Vanilla biome water tint is a saturated blue; pull it towards grey and a teal body colour so the sea is not neon blue.
     // On the underside of the surface, omit the 16x16 vanilla water texels so looking up shows smooth waves instead of pixel blocks.
@@ -318,8 +337,8 @@ fn mat_shade_water(input: MaterialInput) -> Surface {
     let biome_raw = max(input.shaded_tint.rgb * base_sample, vec3<f32>(0.02, 0.08, 0.14));
     let biome_luma = dot(biome_raw, vec3<f32>(0.2126, 0.7152, 0.0722));
     let biome_water = mix(vec3<f32>(biome_luma), biome_raw, 0.35);
-    let deep_col = biome_water * vec3<f32>(0.30, 0.52, 0.50);
-    let shallow_col = biome_water * vec3<f32>(0.55, 0.82, 0.78);
+    let deep_col = biome_water * vec3<f32>(0.07, 0.22, 0.32);
+    let shallow_col = biome_water * vec3<f32>(0.24, 0.56, 0.58);
     let body_tint = mix(deep_col, shallow_col, transmittance.g);
     let water_body = body_tint * total_diffuse_light;
 
@@ -341,20 +360,29 @@ fn mat_shade_water(input: MaterialInput) -> Surface {
     // 4. Fresnel & Reflection (Horizon mirror reflection when available, else camera-invariant sky gradient)
     let ndotv = max(dot(N, V), 0.0);
     let fresnel = mat_fresnel_schlick_scalar(ndotv, 0.0204);
+    let far_rough_t = smoothstep(20.0, 120.0, dist);
+    let fresnel_eff = clamp(fresnel * mix(0.96, 0.82, far_rough_t), 0.02, mix(0.92, 0.74, far_rough_t));
+    let fresnel_mix = fresnel_eff;
 
-    let R = reflect(-V, N);
-    let fallback_refl = mat_sky_reflection_color(R) * smoothstep(0.05, 0.75, input.light.y);
+    var R = reflect(-V, N);
+    if geom_n.y > 0.45 && R.y < 0.022 {
+        R = mat_safe_normalize(vec3<f32>(R.x, 0.022 + (0.022 - R.y) * 0.35, R.z));
+    }
+    let fallback_refl = mat_sky_reflection_color(R) * smoothstep(0.05, 0.75, input.light.y) * mix(0.68, 0.92, smoothstep(0.02, 0.40, R.y));
 
+    let on_mirror_plane = abs(world_pos.y - frame.water_plane) < 1.65;
     var env_refl = fallback_refl;
-    if water_reflections && frame.has_reflection == 1u && geom_n.y > 0.45 {
-        let far_weight = smoothstep(24.0, 80.0, dist);
+    if water_reflections && frame.has_reflection == 1u && geom_n.y > 0.45 && on_mirror_plane {
+        let far_weight = smoothstep(44.0, 120.0, dist);
         let dist_atten = (1.0 - far_weight) / (1.0 + dist * 0.06);
         let broad = select(0.0, mat_water_swell_blend(dist), frame.eye_in == 0u && water_wave_strength > 0.001);
         let view_slope = (frame.view * vec4<f32>(N - geom_n, 0.0)).xyz;
+        let sloped_screen = vec2<f32>(view_slope.x, -view_slope.y * mix(0.85, 0.32, far_weight));
         let shore_calm = smoothstep(0.10, 0.85, water_depth);
-        let near_scale = mix(0.08, 0.24, shore_calm) * dist_atten;
-        let near_offset = clamp(vec2<f32>(view_slope.x, -view_slope.y) * near_scale, vec2<f32>(-0.032), vec2<f32>(0.032));
-        let distant_offset = clamp(vec2<f32>(view_slope.x, -view_slope.y) * 0.22, vec2<f32>(-0.024), vec2<f32>(0.024));
+        let near_scale = mix(0.05, 0.12, shore_calm) * dist_atten;
+        let near_offset = clamp(sloped_screen * near_scale, vec2<f32>(-0.028), vec2<f32>(0.028));
+        let shore_fade = smoothstep(0.08, 0.70, water_depth);
+        let distant_offset = clamp(sloped_screen * 0.14, vec2<f32>(-0.018), vec2<f32>(0.018)) * shore_fade;
         let wave_off = mix(near_offset, distant_offset, broad);
         let texel = 1.0 / vec2<f32>(textureDimensions(reflection));
         let rain_wet = clamp(
@@ -362,21 +390,25 @@ fn mat_shade_water(input: MaterialInput) -> Surface {
             0.0,
             1.0,
         );
-        let radius = mix(mix(0.85, 2.2, rain_wet), mix(4.0, 2.4, broad), max(far_weight, rain_wet * 0.45));
+        let radius = mix(mix(0.16, 0.72, rain_wet), mix(0.72, 0.56, broad), max(far_weight, rain_wet * 0.45));
         let margin = texel * (radius + 1.0);
         let refl_uv = clamp(input.screen + wave_off, margin, vec2<f32>(1.0) - margin);
-        // Horizon's mirror has one mip. A separable 3x3 tent really filters it;
-        // increasing textureSampleLevel's LOD alone would still read mip zero.
+        // Horizon's mirror has one mip. A 5-tap cross/center tent filters it while staying sharp;
         // Clamp each tap BEFORE filtering so one HDR texel cannot seed a streak.
         let mirror_limit = mix(2.0, 1.0, far_weight);
+        let tap_step = texel * radius;
+        var tap_offsets = array<vec2<f32>, 5>(
+            vec2<f32>(0.0, 0.0),
+            vec2<f32>(1.0, 0.0),
+            vec2<f32>(-1.0, 0.0),
+            vec2<f32>(0.0, 1.0),
+            vec2<f32>(0.0, -1.0),
+        );
+        var tap_weights = array<f32, 5>(0.36, 0.16, 0.16, 0.16, 0.16);
         var mirror = vec3<f32>(0.0);
-        for (var y = -1; y <= 1; y = y + 1) {
-            for (var x = -1; x <= 1; x = x + 1) {
-                let weight = select(1.0, 2.0, x == 0) * select(1.0, 2.0, y == 0);
-                let uv = refl_uv + vec2<f32>(f32(x), f32(y)) * texel * radius;
-                let tap = textureSampleLevel(reflection, reflection_sampler, uv, 0.0).rgb;
-                mirror = mirror + clamp(tap, vec3<f32>(0.0), vec3<f32>(mirror_limit)) * (weight / 16.0);
-            }
+        for (var i = 0; i < 5; i = i + 1) {
+            let tap = textureSampleLevel(reflection, reflection_sampler, refl_uv + tap_offsets[i] * tap_step, 0.0).rgb;
+            mirror = mirror + clamp(tap, vec3<f32>(0.0), vec3<f32>(mirror_limit)) * tap_weights[i];
         }
         // Blend gracefully with sky reflection in dark caves or near screen borders.
         let edge_fade = smoothstep(0.0, 0.06, refl_uv.x)
@@ -387,8 +419,7 @@ fn mat_shade_water(input: MaterialInput) -> Surface {
         // elevations so neither vanilla's sunset nor camera-dependent fog_color
         // tints the water; daylight terrain reflections stay intact.
         let mirror_day = mat_water_mirror_day_weight();
-        let mirror_weight = edge_fade * clamp(input.light.y * 1.25, 0.15, 1.0)
-            * mix(1.0, mix(0.35, 0.58, broad), far_weight) * (1.0 - rain_wet * 0.22) * mirror_day;
+        let mirror_weight = edge_fade * clamp(input.light.y * 1.25, 0.15, 1.0) * mix(1.0, mix(0.60, 0.76, broad), far_weight) * (1.0 - rain_wet * 0.22) * mirror_day;
         env_refl = mix(fallback_refl, mirror, mirror_weight);
     }
 
@@ -399,11 +430,12 @@ fn mat_shade_water(input: MaterialInput) -> Surface {
         let H = mat_safe_normalize(V + L);
         let ndoth = max(dot(N, H), 0.0);
         let vdoth = max(dot(V, H), 0.0);
-        let rough_t = smoothstep(8.0, 96.0, dist);
-        let water_rough = mix(0.048, 0.28, rough_t);
+        let rough_t = smoothstep(8.0, 110.0, dist);
+        let water_rough = mix(0.036, 0.24, rough_t);
         let spec_near = 1.0 - smoothstep(24.0, 108.0, dist);
-        let spec_far = 0.34 * mat_water_swell_blend(dist) * (1.0 - smoothstep(120.0, 250.0, dist))
-            * clamp(water_wave_strength, 0.0, 1.0);
+        let spec_far = (1.0 - smoothstep(180.0, 460.0, dist)) * 0.42
+            * mat_water_swell_blend(dist)
+            * mix(0.35, 1.0, clamp(water_wave_strength, 0.0, 1.0));
         let spec_atten = max(spec_near, select(0.0, spec_far, frame.eye_in == 0u && geom_n.y > 0.45));
         let F_spec = mat_fresnel_schlick_scalar(vdoth, 0.0204);
         let D_spec = mat_d_ggx(ndoth, water_rough);
@@ -414,25 +446,26 @@ fn mat_shade_water(input: MaterialInput) -> Surface {
 
     // 6. Soft animated shoreline foam where water meets solid geometry
     var foam: f32 = 0.0;
-    if water_foam && has_bg && geom_n.y > 0.45 && water_depth < 0.60 {
-        let foam_noise = zn_fbm2(world_pos.xz * 2.1 + vec2<f32>(frame.time * 0.22, -frame.time * 0.15), 4);
-        let edge_mask = smoothstep(0.60, 0.03, water_depth);
-        let foam_fade = 1.0 - smoothstep(16.0, 48.0, length(input.position));
-        foam = edge_mask * smoothstep(0.34, 0.72, foam_noise) * 0.72 * foam_fade;
+    if water_foam && has_bg && geom_n.y > 0.45 && water_col_depth < 0.24 && water_depth < 0.36 {
+        let foam_depth = max(water_col_depth / 0.24, water_depth / 0.36);
+        let foam_raw = zn_fbm2(world_pos.xz * 1.85 + vec2<f32>(frame.time * 0.22, -frame.time * 0.15), 3);
+        let foam_noise = mix(foam_raw, 0.54, smoothstep(16.0, 42.0, dist) * 0.35);
+        let edge_mask = smoothstep(1.0, 0.08, foam_depth);
+        let foam_fade = 1.0 - smoothstep(14.0, 42.0, dist);
+        foam = edge_mask * smoothstep(0.38, 0.78, foam_noise) * 0.38 * foam_fade;
     }
     let foam_color = vec3<f32>(0.88, 0.94, 0.98) * total_diffuse_light;
 
     // 7. Combine absorption body, Fresnel reflection, specular glint, and shoreline foam
     let optical_opacity = clamp(1.0 - dot(transmittance, vec3<f32>(0.24, 0.46, 0.30)), 0.18, 0.90);
-    let alpha_classic = clamp(max(optical_opacity, fresnel * 0.88) + foam * 0.55, 0.18, 0.97);
+    let alpha_classic = clamp(max(optical_opacity, fresnel_eff * 0.88) + foam * 0.55, 0.18, 0.97);
 
-    var lit_classic = mix(water_body, env_refl, clamp(fresnel * 1.15, 0.02, 0.96)) + spec_glint;
+    var lit_classic = mix(water_body, env_refl, fresnel_mix) + spec_glint;
     lit_classic = mix(lit_classic, foam_color, foam);
 
     // 8. True depth-aware Beer-Lambert refraction through opaque_color (fading cleanly to classic blend before fog horizon)
     let fog_t = vanilla_fog(input.position);
     if water_refraction && fog_t < 0.45 {
-        let dist = length(input.position);
         let surf_z = mat_surface_ndc_z(input.position);
         let v_delta = (frame.view * vec4<f32>(N - geom_n, 0.0)).xyz;
         let depth_scale = smoothstep(0.0, 1.2, water_depth);
@@ -441,19 +474,33 @@ fn mat_shade_water(input: MaterialInput) -> Surface {
                        * smoothstep(0.0, 0.04, input.screen.y)
                        * smoothstep(1.0, 0.96, input.screen.y);
         let refr_amp = (0.030 * clamp(water_wave_strength, 0.35, 1.8) * depth_scale * edge_guard) / (1.0 + dist * 0.075);
-        let refr_uv = input.screen + vec2<f32>(v_delta.x, -v_delta.y) * refr_amp;
+        let probe_uv = clamp(input.screen + vec2<f32>(v_delta.x, -v_delta.y) * refr_amp, vec2<f32>(0.0005), vec2<f32>(0.9995));
+        let probe_dcoord = clamp(vec2<i32>(probe_uv * vec2<f32>(depth_dims)), vec2<i32>(0), max(depth_dims - vec2<i32>(1), vec2<i32>(0)));
+        let probe_depth = textureLoad(opaque_depth, probe_dcoord, 0);
+        var edge_damp = 1.0;
+        if has_bg && probe_depth > 0.0001 {
+            let probe_bg = mat_world_from_depth(probe_uv, probe_depth);
+            let probe_d = max(0.0, length(probe_bg - input.position));
+            let rel_jump = abs(probe_d - water_depth) / max(min(probe_d, water_depth), 0.35);
+            edge_damp = mix(0.28, 1.0, 1.0 - smoothstep(0.55, 2.20, rel_jump));
+        } else if has_bg != (probe_depth > 0.0001) {
+            edge_damp = 0.0;
+        }
+        let refr_uv = input.screen + vec2<f32>(v_delta.x, -v_delta.y) * (refr_amp * edge_damp);
         let refr = mat_sample_opaque_refracted(refr_uv, input.screen, surf_z);
         if refr.valid {
             var refr_depth = water_depth;
+            var bed_world_pos = world_pos;
             if refr.depth > 0.0001 {
                 let refr_bg = mat_world_from_depth(clamp(refr_uv, vec2<f32>(0.0005), vec2<f32>(0.9995)), refr.depth);
+                bed_world_pos = refr_bg + frame.camera_position;
                 let raw_d = max(0.0, length(refr_bg - input.position));
                 refr_depth = clamp(raw_d, water_depth * 0.65, water_depth * 1.35 + 0.25);
             }
             let refr_trans = exp(-sigma * min(refr_depth, 28.0));
             let transmitted = refr.color * refr_trans;
             let inscatter = water_body * (vec3<f32>(1.0) - refr_trans);
-            var lit_refr = mix(transmitted + inscatter, env_refl, clamp(fresnel * 1.12, 0.02, 0.96)) + spec_glint;
+            var lit_refr = mix(transmitted + inscatter, env_refl, fresnel_mix) + spec_glint;
             lit_refr = mix(lit_refr, foam_color, foam);
 
             let refract_w = 1.0 - smoothstep(0.05, 0.45, fog_t);

@@ -1,4 +1,4 @@
-// src: Brian Karis, "Real Shading in Unreal Engine 4", SIGGRAPH 2013 (direct and environment lighting); Horizon Shader API 0.2 (block_light_color 3D gradient & colored_light); Zenith's own gradient-weighted diffuse lamp lighting.
+// src: Brian Karis, "Real Shading in Unreal Engine 4", SIGGRAPH 2013 (direct and environment lighting); Sébastien Lagarde, "Adopting a physically based shading model", 2011 (roughness-attenuated environment Fresnel); Horizon Shader API 0.2 (block_light_color 3D gradient & colored_light); Zenith's own gradient-weighted diffuse lamp lighting.
 // Zenith Shader Pack — Direct Sun/Moon, Hemisphere Bounce Ambient, Area Portal Light, 3D Block-Light Gradient Specular & Environment Specular
 
 fn mat_sun_moon_radiance() -> vec3<f32> {
@@ -8,16 +8,16 @@ fn mat_sun_moon_radiance() -> vec3<f32> {
 
     let sun_elev = frame.sun_direction.y;
     let body_weights = zn_celestial_weights(sun_elev, frame.moon_direction.y);
-    let sunset_factor = exp(-pow(max(sun_elev, -0.04) * 5.2, 2.0));
+    let sunset_factor = exp(-pow(max(sun_elev, -0.04) * 4.6, 2.0));
 
     // Noon crisp daylight transitioning to warm golden-orange near low sun elevation.
-    let noon_sun = vec3<f32>(1.04, 0.98, 0.90) * 2.20;
-    let low_sun = vec3<f32>(1.38, 0.54, 0.20) * 1.80;
+    let noon_sun = vec3<f32>(1.04, 1.00, 0.94) * 2.88;
+    let low_sun = vec3<f32>(1.44, 0.68, 0.28) * 2.25;
     let sun_col = mix(noon_sun, low_sun, sunset_factor);
 
     // Cool silver-blue moonlight when sun is below the horizon (balanced so distant relief stays crisp).
     let moon_elev = clamp(frame.moon_direction.y * 2.5, 0.0, 1.0);
-    let moon_col = vec3<f32>(0.22, 0.33, 0.56) * (0.16 + 0.14 * moon_elev);
+    let moon_col = vec3<f32>(0.22, 0.34, 0.60) * (0.19 + 0.16 * moon_elev);
 
     let clear_rad = moon_col * body_weights.y + sun_col * body_weights.x;
 
@@ -32,11 +32,10 @@ fn mat_sky_ambient_color(N: vec3<f32>, sky_light: f32) -> vec3<f32> {
     if frame.dimension == -1 {
         // Nether: volcanic hemisphere with warm molten lava underglow below and biome-tinted ceiling above.
         let fog_tint = max(frame.fog_color, vec3<f32>(0.08, 0.03, 0.02));
-        let up_t = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
         let ceiling_fill = fog_tint * 0.78 + vec3<f32>(0.035, 0.022, 0.028);
-        let lava_underglow = mix(vec3<f32>(0.24, 0.075, 0.022), fog_tint * 1.15, 0.25);
+        let lava_underglow = mix(vec3<f32>(0.24, 0.075, 0.022), fog_tint * 1.15, 0.25) * 1.45;
         let side_relief = 0.86 + 0.18 * abs(N.x) + 0.10 * max(N.z, 0.0);
-        let hemi_nether = mix(lava_underglow, ceiling_fill, smoothstep(0.10, 0.85, up_t)) * side_relief;
+        let hemi_nether = mix(lava_underglow, ceiling_fill, smoothstep(-0.35, 0.65, N.y)) * side_relief;
         return hemi_nether * ambient_strength;
     }
     if frame.dimension == 1 {
@@ -53,7 +52,7 @@ fn mat_sky_ambient_color(N: vec3<f32>, sky_light: f32) -> vec3<f32> {
     let sun_elev = frame.sun_direction.y;
     let day_w = smoothstep(-0.08, 0.16, sun_elev);
     let hemi_t = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-    let hemi_scale = mix(0.76, 1.08, hemi_t);
+    let hemi_scale = mix(0.74, 1.08, hemi_t);
 
     let sky_tint = max(frame.sky_color, vec3<f32>(0.015, 0.022, 0.042));
     // Horizon's Overworld fog_color mixes vanilla's sunrise/sunset tint by camera look direction;
@@ -62,25 +61,25 @@ fn mat_sky_ambient_color(N: vec3<f32>, sky_light: f32) -> vec3<f32> {
     let sun_dir = mat_safe_normalize(frame.sun_direction);
     let sunset_f = exp(-pow(max(sun_elev, -0.04) * 5.2, 2.0));
     let bounce_day = smoothstep(-0.02, 0.22, sun_elev) * (1.0 - storm * 0.72);
-    let warm_bounce_col = mix(vec3<f32>(0.135, 0.122, 0.095), vec3<f32>(0.175, 0.095, 0.042), sunset_f);
-    let sun_azimuth = 0.88 + 0.22 * clamp(dot(N, sun_dir) * 0.5 + 0.5, 0.0, 1.0);
+    let warm_bounce_col = mix(vec3<f32>(0.075, 0.068, 0.052), vec3<f32>(0.105, 0.054, 0.024), sunset_f);
+    let sun_azimuth = 0.82 + 0.24 * clamp(dot(N, sun_dir) * 0.5 + 0.5, 0.0, 1.0);
     let sky_luma = zn_luma(sky_tint);
-    let ground_bounce = mix(vec3<f32>(sky_luma), sky_tint, 0.50) * 0.34 + warm_bounce_col * bounce_day;
-    var sky_top = mix(vec3<f32>(sky_luma), sky_tint, 0.72) * 0.68 + vec3<f32>(0.022, 0.029, 0.044);
+    let ground_bounce = mix(vec3<f32>(sky_luma), sky_tint, 0.62) * 0.21 + warm_bounce_col * bounce_day;
+    var sky_top = mix(vec3<f32>(sky_luma), sky_tint, 0.88) * 0.44 + vec3<f32>(0.014, 0.026, 0.054);
     if frame.dimension == 0 {
         let lut_dir = normalize(vec3<f32>(N.x * 0.70, clamp(N.y * 0.28 + 0.24, 0.08, 0.46), N.z * 0.70));
         let sky_lut = textureSampleLevel(zp_climate, reflection_sampler, zn_sky_lut_uv(lut_dir), 0.0);
         if sky_lut.a > 0.5 {
             let lut_luma = zn_luma(sky_lut.rgb);
-            let lut_soft = mix(vec3<f32>(lut_luma), sky_lut.rgb, 0.34);
-            sky_top = mix(sky_top, max(lut_soft * 1.05, vec3<f32>(0.014, 0.022, 0.040)), 0.28);
+            let lut_soft = mix(vec3<f32>(lut_luma), sky_lut.rgb, 0.62);
+            sky_top = mix(sky_top, max(lut_soft * 0.68, vec3<f32>(0.015, 0.024, 0.044)), 0.30);
         }
     }
     let sky_dome = mix(ground_bounce, sky_top, hemi_t) * hemi_scale * sun_azimuth;
 
     // Subtle night floor + user brightness / night vision support.
-    let min_cave = vec3<f32>(0.010, 0.012, 0.016) * (0.65 + 0.70 * frame.brightness);
-    let night_floor = mix(vec3<f32>(0.032, 0.044, 0.072), vec3<f32>(0.0), day_w);
+    let min_cave = vec3<f32>(0.008, 0.010, 0.014) * (0.60 + 0.70 * frame.brightness);
+    let night_floor = mix(vec3<f32>(0.022, 0.032, 0.056), vec3<f32>(0.0), day_w);
     let env_sky = max(sky_dome, night_floor) * sky_acc;
 
     var ambient = max(env_sky, min_cave) * ambient_strength;
@@ -165,8 +164,9 @@ fn mat_foliage_backlit_visibility(
         return direct_vis;
     }
 
-    let cloud_vis = mat_cloud_shadow_vis(cam_pos, L);
-    let fallback = vec3<f32>(smoothstep(0.08, 0.82, sky_light) * cloud_vis);
+    let sky_vis = smoothstep(0.08, 0.82, sky_light);
+    let back_facing = max(back_need, shadow_need);
+    let fallback = vec3<f32>(sky_vis);
     var probe_vis = fallback;
     if frame.has_shadow != 0u {
         let dist_horiz = length(cam_pos.xz);
@@ -180,26 +180,24 @@ fn mat_foliage_backlit_visibility(
             let sp_step = shadow_position(cam_pos + L);
             let dz_per_block = max(abs(sp.z - sp_step.z), 1e-5);
             let sm_dims = vec2<i32>(textureDimensions(shadow_map));
-            let base_texel = clamp(
-                vec2<i32>(sp.xy * vec2<f32>(sm_dims)),
-                vec2<i32>(0),
-                max(sm_dims - vec2<i32>(1), vec2<i32>(0)),
-            );
+            let sm_max = max(sm_dims - vec2<i32>(1), vec2<i32>(0));
+            let sm_uv = sp.xy * vec2<f32>(sm_dims) - vec2<f32>(0.5);
+            let base_texel = vec2<i32>(floor(sm_uv));
+            let f = fract(sm_uv);
             var trans_sum = 0.0;
             for (var oy = 0; oy <= 1; oy = oy + 1) {
+                let wy = select(1.0 - f.y, f.y, oy == 1);
                 for (var ox = 0; ox <= 1; ox = ox + 1) {
-                    let coord = clamp(
-                        base_texel + vec2<i32>(ox, oy),
-                        vec2<i32>(0),
-                        max(sm_dims - vec2<i32>(1), vec2<i32>(0)),
-                    );
+                    let wx = select(1.0 - f.x, f.x, ox == 1);
+                    let coord = clamp(base_texel + vec2<i32>(ox, oy), vec2<i32>(0), sm_max);
                     let d_sm = textureLoad(shadow_map, coord, 0);
                     let thickness = max(sp.z - d_sm, 0.0) / dz_per_block;
-                    let slab = exp(-max(thickness - 0.25, 0.0) * 0.72) * step(thickness, 6.5);
-                    trans_sum = trans_sum + select(slab, 1.0, d_sm >= 0.9999);
+                    let slab = exp(-max(thickness - 0.25, 0.0) * 0.30) * smoothstep(10.0, 5.5, thickness);
+                    trans_sum = trans_sum + select(slab, 1.0, d_sm >= 0.9999) * (wx * wy);
                 }
             }
-            probe_vis = mix(fallback, vec3<f32>((trans_sum * 0.25) * cloud_vis), shadow_fade);
+            let canopy_trans = max(trans_sum, sky_vis * back_facing * 0.36);
+            probe_vis = mix(fallback, vec3<f32>(canopy_trans), shadow_fade);
         }
     }
     return max(direct_vis, probe_vis * need);
@@ -207,7 +205,7 @@ fn mat_foliage_backlit_visibility(
 
 fn mat_foliage_transmittance_tint(albedo: vec3<f32>) -> vec3<f32> {
     let green_ness = clamp((albedo.g - albedo.b) * 3.0 + 0.30, 0.15, 1.0);
-    let warm_filter = mix(vec3<f32>(1.04, 0.98, 0.86), vec3<f32>(1.08, 1.18, 0.48), green_ness);
+    let warm_filter = mix(vec3<f32>(1.05, 1.00, 0.88), vec3<f32>(1.08, 1.10, 0.44), green_ness);
     return albedo * warm_filter;
 }
 
@@ -220,12 +218,13 @@ fn mat_eval_foliage_sss(
     sss_vis: vec3<f32>,
 ) -> vec3<f32> {
     let cos_v_l = clamp(dot(V, -L), 0.0, 1.0);
-    let fwd_lobe = pow(cos_v_l, 4.0) * 1.10;
-    let broad_lobe = pow(cos_v_l, 1.6) * 0.36;
+    let fwd_lobe = pow(cos_v_l, 3.2) * 1.28;
+    let broad_lobe = pow(cos_v_l, 1.35) * 0.46;
     let ndotl = dot(surf.normal, L);
     let wrap_ndotl = clamp((ndotl + 0.55) / 1.55, 0.0, 1.0);
     let front_damp = 1.0 - max(ndotl, 0.0) * 0.48;
-    let sss_shape = (fwd_lobe + broad_lobe + wrap_ndotl * 0.24 * front_damp) * surf.subsurface;
+    let lobe_front_damp = mix(1.0, 0.38, smoothstep(0.0, 0.45, max(ndotl, 0.0)));
+    let sss_shape = ((fwd_lobe + broad_lobe) * lobe_front_damp + wrap_ndotl * 0.36 * front_damp) * surf.subsurface;
     let canopy_ao = mix(0.62, 1.0, surf.ao);
     return mat_foliage_transmittance_tint(surf.albedo) * (sss_shape * canopy_ao * MAT_INV_PI) * light_radiance * sss_vis;
 }
@@ -267,7 +266,7 @@ fn mat_eval_environment_specular(
     surf: PbrSurface,
     sky_light: f32,
 ) -> vec3<f32> {
-    if !pbr_specular || surf.smoothness < 0.25 {
+    if !pbr_specular || surf.smoothness < 0.28 {
         return vec3<f32>(0.0);
     }
 
@@ -275,11 +274,13 @@ fn mat_eval_environment_specular(
     let R = reflect(-V, N);
     let env_col = mat_sky_reflection_color(R);
 
-    let F = zn_fresnel_schlick(ndotv, surf.f0);
-    // Attenuate rough reflections so only genuinely smooth/wet/metallic surfaces mirror the sky.
-    let spec_weight = smoothstep(0.25, 0.92, surf.smoothness) * (1.0 - surf.roughness * 0.65);
-    let sky_vis = mix(0.12, 1.0, smoothstep(0.15, 0.85, sky_light));
-    return env_col * F * spec_weight * sky_vis * 0.65;
+    let f_max = max(vec3<f32>(mix(0.06, 0.96, smoothstep(0.18, 0.92, surf.smoothness))), surf.f0);
+    let F = surf.f0 + (f_max - surf.f0) * zn_pow5(1.0 - clamp(ndotv, 0.0, 1.0));
+    // Attenuate rough and downward reflections so only genuinely smooth/wet/metallic surfaces mirror the sky.
+    let spec_weight = smoothstep(0.28, 0.92, surf.smoothness) * (1.0 - surf.roughness) * (1.0 - surf.roughness * 0.55);
+    let sky_vis = mix(0.02, 1.0, smoothstep(0.12, 0.85, sky_light));
+    let dir_ok = smoothstep(-0.30, 0.08, R.y);
+    return env_col * F * spec_weight * sky_vis * dir_ok * 0.65;
 }
 
 // Dynamic violet Warp Rift illumination across The End island and obsidian pillars.
@@ -349,7 +350,7 @@ fn mat_compress_dynamic_light(raw: vec3<f32>) -> vec3<f32> {
 fn mat_resolve_block_light_tint(bl: vec4<f32>) -> vec3<f32> {
     let default_torch = vec3<f32>(1.0, 0.56, 0.20);
     let bl_peak = max(bl.r, max(bl.g, bl.b));
-    let bl_norm = select(bl.rgb, bl.rgb * (0.78 / max(bl_peak, 1e-4)), bl_peak < 0.78 && bl_peak > 1e-4);
+    let bl_norm = select(bl.rgb, bl.rgb * (0.92 / max(bl_peak, 1e-4)), bl_peak < 0.92 && bl_peak > 1e-4);
     let has_bl_color = smoothstep(0.003, 0.025, bl.a);
     return mix(default_torch, bl_norm, has_bl_color);
 }
@@ -380,7 +381,7 @@ fn mat_interior_lamp_weight(sky_light: f32, distance: f32) -> f32 {
 
 fn mat_lamp_diffuse_wrap(N: vec3<f32>, L: vec3<f32>, flat_wrap: f32, directional_weight: f32) -> f32 {
     let wrapped = clamp((dot(N, L) + 0.36) / 1.36, 0.0, 1.0);
-    return mix(flat_wrap, 0.38 + 0.90 * wrapped, directional_weight * 0.83);
+    return mix(flat_wrap, 0.22 + 0.90 * wrapped, directional_weight * 0.83);
 }
 
 fn mat_shade_opaque_or_cutout(
@@ -395,6 +396,7 @@ fn mat_shade_opaque_or_cutout(
     // Cross-quad plants carry synthetic upward normals and cutout edges; bias along light_dir and skip
     // horizontal receiver-plane slope estimation so thin grass blades never self-shadow into black pixels.
     let is_plant = (input.tags & TAG_PLANTS) != 0u || input.material == MAT_ID_PLANTS || input.material == MAT_ID_VINES_KELP;
+    let is_leaves = (input.tags & TAG_FOLIAGE) != 0u || input.material == MAT_ID_LEAVES;
     let shadow_pos = select(input.position, input.position + L * 0.28 + vec3<f32>(0.0, 0.14, 0.0), is_plant);
     let shadow_norm = select(geom_n, L, is_plant);
     let shadow = mat_engine_shadows(mat_sample_shadows(
@@ -403,7 +405,7 @@ fn mat_shade_opaque_or_cutout(
         L,
         input.light.y,
         input.screen,
-        input.translucent || is_plant,
+        input.translucent || is_plant || is_leaves,
     ), input.position, geom_n, L, input.light.y);
     let sun_rad = mat_sun_moon_radiance();
     var color = mat_eval_brdf_direct(surf.normal, V, L, surf, sun_rad) * (shadow.sun_visibility * surf.relief_shadow);
@@ -441,7 +443,8 @@ fn mat_shade_opaque_or_cutout(
     }
 
     // 2. Hemisphere sky ambient + vanilla vertex AO (baked in input.shaded_tint) + LabPBR/procedural micro-AO
-    let ambient = mat_sky_ambient_color(surf.normal, input.light.y);
+    let amb_sky = select(input.light.y, mix(input.light.y, sqrt(max(input.light.y, 0.0)), 0.55), is_leaves);
+    let ambient = mat_sky_ambient_color(surf.normal, amb_sky);
     let diff_amb = surf.albedo * (1.0 - surf.metallic * 0.75) * ambient * surf.ao;
     color = color + diff_amb;
 
@@ -451,8 +454,8 @@ fn mat_shade_opaque_or_cutout(
     // 4. Colored block light from [[lights]] + warm micro-flicker + dynamic [[particle_lights]] + directional GGX specular
     let bl = block_light_color(input.position);
     let block_tint = mat_resolve_block_light_tint(bl);
-    let bl_curve = pow(clamp(input.light.x, 0.0, 1.0), 1.75) * block_light_strength;
-    let flat_wrap = 0.72 + 0.28 * max(surf.normal.y, 0.0);
+    let bl_curve = pow(clamp(input.light.x, 0.0, 1.0), 2.30) * block_light_strength;
+    let flat_wrap = 0.50 + 0.50 * max(surf.normal.y, 0.0);
     let world_p = input.position + frame.camera_position;
     let is_warm_lamp = smoothstep(1.25, 1.65, block_tint.r / max(block_tint.b, 0.05));
     let flicker = 1.0 + is_warm_lamp * 0.032 * sin(frame.time * 5.3 + world_p.x * 1.4 + world_p.z * 1.9) * sin(frame.time * 8.1 + world_p.y * 1.7);

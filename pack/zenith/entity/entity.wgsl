@@ -1,4 +1,4 @@
-// src: Brian Karis, "Real Shading in Unreal Engine 4", SIGGRAPH 2013 (GGX and environment specular); Christophe Schlick, Eurographics 1994 (Fresnel); Helmut Vogel, Math. Biosciences 44, 1979 & Jorge Jimenez, SIGGRAPH 2014 (Vogel golden-angle disk, IGN per-pixel rotation); Schneider & Vos, SIGGRAPH 2015 (cloud shadows); Horizon Shader API 0.2 (EntityInput, block_light_color, frame.wetness).
+// src: Brian Karis, "Real Shading in Unreal Engine 4", SIGGRAPH 2013 (GGX and environment specular); Christophe Schlick, Eurographics 1994 & Sébastien Lagarde, 2011 (roughness-attenuated Fresnel); Helmut Vogel, Math. Biosciences 44, 1979 & Jorge Jimenez, SIGGRAPH 2014 (Vogel golden-angle disk, IGN per-pixel rotation); Schneider & Vos, SIGGRAPH 2015 (cloud shadows); Horizon Shader API 0.2 (EntityInput, block_light_color, frame.wetness).
 // Zenith Shader Pack — Entity & Block Entity Stage
 
 override shadows_enabled: bool = true;
@@ -53,11 +53,13 @@ fn ent_sun_moon_radiance() -> vec3<f32> {
     }
     let sun_elev = frame.sun_direction.y;
     let body_weights = zn_celestial_weights(sun_elev, frame.moon_direction.y);
-    let sunset = exp(-pow(max(sun_elev, -0.04) * 5.2, 2.0));
+    let sunset = exp(-pow(max(sun_elev, -0.04) * 4.6, 2.0));
 
-    let sun_col = mix(vec3<f32>(1.04, 0.98, 0.90) * 2.20, vec3<f32>(1.38, 0.54, 0.20) * 1.80, sunset);
+    let noon_sun = vec3<f32>(1.04, 1.00, 0.94) * 2.88;
+    let low_sun = vec3<f32>(1.44, 0.68, 0.28) * 2.25;
+    let sun_col = mix(noon_sun, low_sun, sunset);
     let moon_elev = clamp(frame.moon_direction.y * 2.5, 0.0, 1.0);
-    let moon_col = vec3<f32>(0.22, 0.33, 0.56) * (0.16 + 0.14 * moon_elev);
+    let moon_col = vec3<f32>(0.22, 0.34, 0.60) * (0.19 + 0.16 * moon_elev);
 
     let clear_rad = moon_col * body_weights.y + sun_col * body_weights.x;
     let storm = clamp(frame.rain * 0.72 + frame.thunder * 0.28, 0.0, 1.0);
@@ -144,7 +146,7 @@ fn ent_sample_shadows(
 
     // 4-tap IGN-rotated Vogel PCF for fast, smooth entity shadowing
     let res = max(frame.shadow_resolution, 256.0);
-    let radius = (shadow_softness * (1.0 + 0.35 * slope_factor)) / res;
+    let radius = (shadow_softness * 0.72 * (1.0 + 0.30 * slope_factor)) / res;
     let angle0 = zn_ign(screen_uv * frame.resolution, 0u) * 6.2831853;
     var vis_sum: f32 = 0.0;
     for (var i: i32 = 0; i < 4; i = i + 1) {
@@ -173,8 +175,14 @@ fn ent_sample_shadows(
                 let caustic = ent_water_caustic(cam_pos + frame.camera_position, cam_pos, L, frame.time);
                 transmission = mix(vec3<f32>(0.55, 0.78, 0.92), sc.rgb * 1.25, 0.55) * caustic;
             } else {
-                let tint_col = mix(vec3<f32>(1.0), sc.rgb * 1.35, clamp(sc.a * 1.15, 0.25, 0.92));
-                transmission = tint_col * mix(1.0, 0.45, sc.a);
+                let max_c = max(max(sc.r, sc.g), max(sc.b, 1e-3));
+                let glass_chroma = sc.rgb / max_c;
+                let tint_col = mix(
+                    vec3<f32>(1.0),
+                    mix(glass_chroma * 1.15, sc.rgb * 1.65, 0.40),
+                    clamp(sc.a * 1.25, 0.35, 0.94),
+                );
+                transmission = tint_col * mix(1.0, 0.72, sc.a);
             }
             let colored = solid_vis * mix(transmission, vec3<f32>(1.0), trans_vis);
             vis_rgb = mix(vis_rgb, colored, 1.0 - trans_vis);
@@ -196,16 +204,20 @@ fn ent_rain_film(kind: u32, skylight: f32) -> f32 {
     return clamp(frame.wetness, 0.0, 1.0) * exposure * liquid_precipitation;
 }
 
-fn ent_rain_sky_sheen(normal: vec3<f32>, view: vec3<f32>, wet: f32) -> vec3<f32> {
+fn ent_rain_sky_sheen(normal: vec3<f32>, view: vec3<f32>, wet: f32, rough: f32) -> vec3<f32> {
     let reflected = reflect(-view, normal);
-    let horizon = mix(0.30, 1.0, smoothstep(-0.35, 0.55, reflected.y));
+    let horizon = mix(0.20, 1.0, smoothstep(-0.25, 0.45, reflected.y));
     let dome = mix(0.32, 1.0, smoothstep(-0.15, 0.75, normal.y));
     let day = smoothstep(-0.16, 0.18, frame.sun_direction.y);
     let clear_sky = mix(vec3<f32>(0.016, 0.024, 0.042), max(frame.sky_color * 0.74, vec3<f32>(0.20, 0.27, 0.42)), day);
     let overcast = mix(vec3<f32>(0.012, 0.017, 0.026), vec3<f32>(0.26, 0.30, 0.36), day);
     let sky = mix(clear_sky, overcast, mix(0.34, 0.84, frame.rain));
-    let fresnel = zn_fresnel_schlick(clamp(dot(normal, view), 0.0, 1.0), vec3<f32>(0.042));
-    let response = min(fresnel * 0.44 + vec3<f32>(0.022), vec3<f32>(0.19));
+    let ndotv = clamp(dot(normal, view), 0.0, 1.0);
+    let wet_smooth = clamp(1.0 - sqrt(rough), 0.10, 0.60);
+    let f0 = vec3<f32>(0.038);
+    let f_max = max(vec3<f32>(mix(0.08, 0.45, wet_smooth)), f0);
+    let fresnel = f0 + (f_max - f0) * zn_pow5(1.0 - ndotv);
+    let response = min(fresnel * 0.38 + vec3<f32>(0.012), vec3<f32>(0.13));
     return sky * dome * horizon * response * wet;
 }
 
@@ -229,7 +241,7 @@ fn entity(input: EntityInput) -> Surface {
     }
 
     // Preserve partial vanilla directional shade before applying hurt/TNT/creeper overlay flash.
-    let dir_shade = mix(1.0, input.shade, 0.35);
+    let dir_shade = mix(1.0, input.shade, 0.45);
     let damp = 1.0 - wet * select(0.10, 0.16, input.kind == 1u) * mix(0.62, 1.0, max(N.y, 0.0));
     let shaded_albedo = ent_apply_overlay(raw_base * dir_shade * damp, input.overlay);
 
@@ -244,16 +256,17 @@ fn entity(input: EntityInput) -> Surface {
     let ndotl = max(dot(N, L), 0.0);
     let ndotv = max(dot(N, V), 1e-4);
 
+    // Chests, bells & block entities (kind 1) keep realistic satin wood roughness instead of plastic sheen.
+    let base_rough = select(0.64, 0.58, input.kind == 1u);
+    let wet_rough = select(0.42, 0.32, input.kind == 1u);
+    let rough = mix(base_rough, wet_rough, wet);
+
     var direct = vec3<f32>(0.0);
     if ndotl > 0.0 {
         let H = ent_safe_normalize(V + L);
         let ndoth = max(dot(N, H), 0.0);
         let vdoth = max(dot(V, H), 0.0);
 
-        // Chests, bells & block entities (kind 1) slightly smoother than soft mobs
-        let base_rough = select(0.58, 0.36, input.kind == 1u);
-        let wet_rough = select(0.34, 0.22, input.kind == 1u);
-        let rough = mix(base_rough, wet_rough, wet);
         let a = rough * rough;
         let a2 = a * a;
         let d_term = ndoth * ndoth * (a2 - 1.0) + 1.0;
@@ -273,11 +286,10 @@ fn entity(input: EntityInput) -> Surface {
     var ambient: vec3<f32>;
     if frame.dimension == -1 {
         let fog_tint = max(frame.fog_color, vec3<f32>(0.08, 0.03, 0.02));
-        let up_t = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
         let ceiling_fill = fog_tint * 0.78 + vec3<f32>(0.035, 0.022, 0.028);
-        let lava_underglow = mix(vec3<f32>(0.24, 0.075, 0.022), fog_tint * 1.15, 0.25);
+        let lava_underglow = mix(vec3<f32>(0.24, 0.075, 0.022), fog_tint * 1.15, 0.25) * 1.45;
         let side_relief = 0.86 + 0.18 * abs(N.x) + 0.10 * max(N.z, 0.0);
-        ambient = mix(lava_underglow, ceiling_fill, smoothstep(0.10, 0.85, up_t)) * side_relief * ambient_strength;
+        ambient = mix(lava_underglow, ceiling_fill, smoothstep(-0.35, 0.65, N.y)) * side_relief * ambient_strength;
     } else if frame.dimension == 1 {
         let up_t = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
         let void_dir = normalize(vec3<f32>(-0.340956, 0.782193, 0.521462));
@@ -289,21 +301,21 @@ fn entity(input: EntityInput) -> Surface {
     } else {
         let sun_elev = frame.sun_direction.y;
         let hemi_t = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-        let hemi_scale = mix(0.76, 1.08, hemi_t);
+        let hemi_scale = mix(0.74, 1.08, hemi_t);
         let sky_tint = max(frame.sky_color, vec3<f32>(0.015, 0.022, 0.042));
         let day_w = smoothstep(-0.08, 0.16, sun_elev);
         let storm = clamp(frame.rain * 0.72 + frame.thunder * 0.28, 0.0, 1.0);
         let sun_dir = ent_safe_normalize(frame.sun_direction);
         let sunset_f = exp(-pow(max(sun_elev, -0.04) * 5.2, 2.0));
         let bounce_day = smoothstep(-0.02, 0.22, sun_elev) * (1.0 - storm * 0.72);
-        let warm_bounce_col = mix(vec3<f32>(0.135, 0.122, 0.095), vec3<f32>(0.175, 0.095, 0.042), sunset_f);
-        let sun_azimuth = 0.88 + 0.22 * clamp(dot(N, sun_dir) * 0.5 + 0.5, 0.0, 1.0);
+        let warm_bounce_col = mix(vec3<f32>(0.075, 0.068, 0.052), vec3<f32>(0.105, 0.054, 0.024), sunset_f);
+        let sun_azimuth = 0.82 + 0.24 * clamp(dot(N, sun_dir) * 0.5 + 0.5, 0.0, 1.0);
         let sky_luma = zn_luma(sky_tint);
-        let ground_bounce = mix(vec3<f32>(sky_luma), sky_tint, 0.50) * 0.34 + warm_bounce_col * bounce_day;
-        let sky_top = sky_tint * 0.68 + vec3<f32>(0.018, 0.028, 0.048);
+        let ground_bounce = mix(vec3<f32>(sky_luma), sky_tint, 0.62) * 0.21 + warm_bounce_col * bounce_day;
+        let sky_top = mix(vec3<f32>(sky_luma), sky_tint, 0.88) * 0.44 + vec3<f32>(0.014, 0.026, 0.054);
         let sky_dome = mix(ground_bounce, sky_top, hemi_t) * hemi_scale * sun_azimuth;
-        let night_floor = mix(vec3<f32>(0.032, 0.044, 0.072), vec3<f32>(0.0), day_w);
-        let min_cave = vec3<f32>(0.010, 0.012, 0.016) * (0.65 + 0.70 * frame.brightness);
+        let night_floor = mix(vec3<f32>(0.022, 0.032, 0.056), vec3<f32>(0.0), day_w);
+        let min_cave = vec3<f32>(0.008, 0.010, 0.014) * (0.60 + 0.70 * frame.brightness);
         ambient = max(max(sky_dome, night_floor) * sky_acc, min_cave) * ambient_strength;
         if frame.night_vision > 0.001 {
             ambient = max(ambient, vec3<f32>(0.38, 0.42, 0.40) * frame.night_vision);
@@ -313,11 +325,11 @@ fn entity(input: EntityInput) -> Surface {
     // 3. Colored block light + soft-compressed dynamic lights
     let bl = block_light_color(input.position);
     let bl_peak = max(bl.r, max(bl.g, bl.b));
-    let bl_norm = select(bl.rgb, bl.rgb * (0.78 / max(bl_peak, 1e-4)), bl_peak < 0.78 && bl_peak > 1e-4);
+    let bl_norm = select(bl.rgb, bl.rgb * (0.92 / max(bl_peak, 1e-4)), bl_peak < 0.92 && bl_peak > 1e-4);
     let has_bl_color = smoothstep(0.003, 0.025, bl.a);
     let block_tint = mix(vec3<f32>(1.0, 0.56, 0.20), bl_norm, has_bl_color);
-    let bl_curve = pow(clamp(input.light.x, 0.0, 1.0), 1.75) * block_light_strength;
-    let block_wrap = 0.72 + 0.28 * max(N.y, 0.0);
+    let bl_curve = pow(clamp(input.light.x, 0.0, 1.0), 2.30) * block_light_strength;
+    let block_wrap = 0.50 + 0.50 * max(N.y, 0.0);
     let dyn_raw = max(input.colored_light, vec3<f32>(0.0));
     let dyn_peak = max(dyn_raw.r, max(dyn_raw.g, dyn_raw.b));
     let dyn_scaled = (dyn_peak * dyn_peak) / (0.85 + dyn_peak * 1.10 + dyn_peak * dyn_peak * 1.18);
@@ -325,8 +337,8 @@ fn entity(input: EntityInput) -> Surface {
 
     var lit = direct + shaded_albedo * (ambient + block_tint * bl_curve * block_wrap + dyn_light);
     if wet > 0.001 {
-        let sheen_scale = select(0.90, 0.60, input.kind == 0u);
-        lit += ent_rain_sky_sheen(N, V, wet) * sheen_scale;
+        let sheen_scale = select(0.85, 0.55, input.kind == 0u);
+        lit += ent_rain_sky_sheen(N, V, wet, rough) * sheen_scale;
     }
     return Surface(zn_fog_surface(vec4<f32>(max(lit, vec3<f32>(0.0)), out_alpha), input.position));
 }

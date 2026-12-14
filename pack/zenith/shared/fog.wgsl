@@ -35,7 +35,7 @@ fn zn_overworld_fog_rgb() -> vec3<f32> {
     let fog_lum = dot(fog_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     let cool_fog = vec3<f32>(0.55, 0.74, 1.20) * fog_lum;
     let tinted = mix(cool_fog, fog_rgb, smoothstep(-0.04, 0.10, frame.sun_direction.y));
-    var sky_fog_rgb = tinted * (0.12 + 0.45 * daylight);
+    var sky_fog_rgb = tinted * (0.09 + 0.36 * daylight);
     if (storm > 0.001) {
         let overcast = mix(vec3<f32>(0.008, 0.012, 0.022), vec3<f32>(0.20, 0.24, 0.29), daylight);
         sky_fog_rgb = mix(sky_fog_rgb, overcast, storm);
@@ -50,12 +50,16 @@ fn zn_fog_surface(colour: vec4<f32>, position: vec3<f32>) -> vec4<f32> {
         let near = max(frame.fog_environment.x, 0.0) + min(original_end * 0.08, 6.0);
         let far = max(original_end * clamp(underwater_clarity, 1.0, 3.0), near + 1.0);
         let dist = length(position);
-        let up_air = smoothstep(0.15, 3.5, position.y) * smoothstep(0.02, 0.22, position.y / max(dist, 1.0));
-        let environment = smoothstep(near, far, dist * mix(1.0, 0.22, up_air));
-        let render_dist = max(length(position.xz), abs(position.y));
+        let dir_y = position.y / max(dist, 1.0);
+        let up_air = smoothstep(0.15, 3.5, position.y) * smoothstep(0.02, 0.22, dir_y);
+        let steep_up = smoothstep(0.45, 0.78, dir_y) * smoothstep(0.5, 4.0, position.y);
+        let max_uw_d = mix(original_end, min(original_end, 44.0), steep_up);
+        let eff_dist = min(dist * mix(1.0, 0.22, up_air), mix(dist, max_uw_d, steep_up));
+        let environment = smoothstep(near, far, eff_dist);
+        let render_dist = max(length(position.xz), abs(position.y) * mix(1.0, 0.15, steep_up));
         let render_span = max(frame.fog_render.y - frame.fog_render.x, 1e-4);
         let render_fog = clamp((render_dist - frame.fog_render.x) / render_span, 0.0, 1.0);
-        let water_fog = max(environment, render_fog);
+        let water_fog = min(max(environment, render_fog), mix(1.0, 0.72, steep_up));
         fog = water_fog;
     } else if (frame.eye_in == 3u && frame.fog_environment.x >= 0.0 && frame.blindness <= 0.0 && frame.darkness <= 0.0) {
         // Keep close shapes legible in powder snow and close the view by the engine's fog limit.
@@ -116,6 +120,9 @@ fn zn_atmo_morning() -> f32 {
 }
 
 fn zn_atmo_medium(strength: f32) -> ZnMedium {
+    if (strength <= 0.001) {
+        return ZnMedium(0.0, 0.0, 0.0);
+    }
     let rain = clamp(frame.rain, 0.0, 1.0);
     let humid = smoothstep(0.30, 0.90, frame.downfall);
     let morning = zn_atmo_morning();
@@ -123,9 +130,9 @@ fn zn_atmo_medium(strength: f32) -> ZnMedium {
     // Midday air is the clearest: convection lifts and thins the haze while the sun stands high.
     let midday = smoothstep(0.30, 0.85, frame.sun_direction.y);
     var m: ZnMedium;
-    m.haze = 4.2e-4 * mix(1.0, 0.62, midday) * (1.0 + 1.6 * rain + 0.55 * morning + 0.35 * dusk + 0.45 * humid) * strength;
-    m.ground = 2.6e-3 * (0.05 + 0.70 * morning + 0.55 * rain + 0.20 * humid) * strength;
-    m.air = strength;
+    m.haze = 2.4e-4 * mix(1.0, 0.62, midday) * (1.0 + 1.5 * rain + 0.38 * morning + 0.45 * dusk + 0.35 * humid) * strength;
+    m.ground = 2.2e-3 * (0.04 + 0.45 * morning + 0.55 * rain + 0.18 * humid) * strength;
+    m.air = clamp(0.40 + strength * 0.60, 0.0, 2.0);
     return m;
 }
 

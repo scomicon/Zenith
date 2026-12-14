@@ -1,4 +1,4 @@
-// src: Perlin 2002 / domain-warped fBm, Jimenez 2014 IGN, Horizon Shader API 0.2
+// src: Perlin 2002 / domain-warped 2D fBm, Horizon Shader API 0.2
 // Pass 4 (after compose, before bloom): animated 3D volumetric warp rift portal in The End.
 //
 // Composite the separate reflection contribution before evaluating the End warp rift.
@@ -23,41 +23,8 @@ fn zp_er_sky_ray(uv: vec2<f32>) -> vec3<f32> {
     return select(-ray_world, ray_world, dot(ray_world, reference) >= 0.0) / len;
 }
 
-fn zp_er_hash31(p: vec3<f32>) -> f32 {
-    let q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
-    let r = q + dot(q, q.yxz + vec3<f32>(33.33));
-    return fract((r.x + r.y) * r.z);
-}
-
-fn zp_er_vnoise3(p: vec3<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (vec3<f32>(3.0) - 2.0 * f);
-    let n000 = zp_er_hash31(i + vec3<f32>(0.0, 0.0, 0.0));
-    let n100 = zp_er_hash31(i + vec3<f32>(1.0, 0.0, 0.0));
-    let n010 = zp_er_hash31(i + vec3<f32>(0.0, 1.0, 0.0));
-    let n110 = zp_er_hash31(i + vec3<f32>(1.0, 1.0, 0.0));
-    let n001 = zp_er_hash31(i + vec3<f32>(0.0, 0.0, 1.0));
-    let n101 = zp_er_hash31(i + vec3<f32>(1.0, 0.0, 1.0));
-    let n011 = zp_er_hash31(i + vec3<f32>(0.0, 1.0, 1.0));
-    let n111 = zp_er_hash31(i + vec3<f32>(1.0, 1.0, 1.0));
-    let nx00 = mix(n000, n100, u.x);
-    let nx10 = mix(n010, n110, u.x);
-    let nx01 = mix(n001, n101, u.x);
-    let nx11 = mix(n011, n111, u.x);
-    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
-}
-
-fn zp_er_fbm3(p: vec3<f32>) -> f32 {
-    var sum = 0.0;
-    var amp = 0.52;
-    var q = p;
-    for (var i = 0; i < 3; i = i + 1) {
-        sum = sum + amp * zp_er_vnoise3(q);
-        q = q * 2.07 + vec3<f32>(13.7, 7.3, 19.1);
-        amp = amp * 0.48;
-    }
-    return sum;
+fn zp_er_fbm2(p: vec2<f32>) -> f32 {
+    return zn_noise2(p) * 0.65 + zn_noise2(p * 2.07 + vec2<f32>(13.7, 7.3)) * 0.35;
 }
 
 fn zp_er_sphere_hit(ro: vec3<f32>, rd: vec3<f32>, center: vec3<f32>, rad: f32) -> vec2<f32> {
@@ -98,20 +65,20 @@ fn zp_er_eval_portal(
     let p_right = normalize(cross(p_fwd, vec3<f32>(0.0, 1.0, 0.0)));
     let p_up = cross(p_right, p_fwd);
 
-    var n_steps = 12;
+    var n_steps = 8;
     if (quality_mode == 0u) {
-        n_steps = 8;
+        n_steps = 6;
     } else if (quality_mode == 2u) {
-        n_steps = 16;
+        n_steps = 12;
     } else if (quality_mode >= 3u) {
-        n_steps = 28;
+        n_steps = 20;
     }
 
     let dt = (t_end - t_start) / f32(n_steps);
     var accum = vec3<f32>(0.0);
     var trans = 1.0;
 
-    for (var i = 0; i < 28; i = i + 1) {
+    for (var i = 0; i < 20; i = i + 1) {
         if (i >= n_steps || trans < 0.02) {
             break;
         }
@@ -127,18 +94,19 @@ fn zp_er_eval_portal(
         let r = length(vec2<f32>(x_loc, y_loc));
         let rn = r / max(cone_r, 1.0);
 
-        // Domain-warped spiral cloud coordinates
+        // Domain-warped 2D spiral cloud coordinates + z_loc depth shift
         let base_ang = atan2(y_loc, x_loc);
         let swirl_ang = base_ang + phase_time * 0.36 - rn * 2.6 + z_loc * 0.026;
         let cs = cos(swirl_ang);
         let sn = sin(swirl_ang);
-        let turb_coord = vec3<f32>(cs * (rn * 3.4), sn * (rn * 3.4), z_loc * 0.06 - phase_time * 0.28);
-        let warp = zp_er_fbm3(turb_coord * 1.15);
-        let p_warped = turb_coord + vec3<f32>(warp * 1.5, -warp * 1.2, warp * 0.85);
-        let cloud_n = zp_er_fbm3(p_warped * 1.65);
+        let z_shift = z_loc * 0.045 - phase_time * 0.24;
+        let turb_uv = vec2<f32>(cs * (rn * 3.4), sn * (rn * 3.4)) + vec2<f32>(z_shift, -z_shift * 0.72);
+        let warp = zp_er_fbm2(turb_uv * 1.15);
+        let p_warped = turb_uv + vec2<f32>(warp * 1.45, -warp * 1.15);
+        let cloud_n = zp_er_fbm2(p_warped * 1.65);
 
         // Strong angular cloud lobes so the outer edge dissolves into dark cosmic wisps (zero round boundary!)
-        let lobe = zp_er_fbm3(vec3<f32>(cos(base_ang - rn * 1.2) * 2.1, sin(base_ang - rn * 1.2) * 2.1, phase_time * 0.08));
+        let lobe = zp_er_fbm2(vec2<f32>(cos(base_ang - rn * 1.2) * 2.1 + phase_time * 0.06, sin(base_ang - rn * 1.2) * 2.1 - phase_time * 0.05));
         let outer_limit = 0.85 + 0.85 * lobe;
         let rn_torn = rn + (cloud_n - 0.5) * 0.55;
         let inner_clear = smoothstep(0.30, 0.68, rn_torn);
@@ -179,19 +147,20 @@ fn zp_er_eval_portal(
             let ry_c = dot(rel_c, p_up);
             let r_c = length(vec2<f32>(rx_c, ry_c)) / max(rad_eff, 1.0);
             let ang_c = atan2(ry_c, rx_c);
-            let edge_wobble = 0.20 * (zp_er_vnoise3(vec3<f32>(cos(ang_c) * 4.5, sin(ang_c) * 4.5, phase_time * 0.55)) - 0.5);
+            let edge_wobble = 0.20 * (zn_noise2(vec2<f32>(cos(ang_c) * 4.5 + phase_time * 0.45, sin(ang_c) * 4.5 - phase_time * 0.35)) - 0.5);
             let core_mask = 1.0 - smoothstep(0.22 + edge_wobble, 0.50 + edge_wobble, r_c);
             let flare_halo = exp(-r_c * r_c * 6.5) * (0.18 + flash * 1.2);
-            let core_hdr = vec3<f32>(3.4, 2.6, 4.6) * (core_mask * (0.88 + 0.32 * open_frac) + flare_halo) * clamp(open_frac + flash * 0.7, 0.0, 1.3);
+            let iris_spiral = mix(1.0, 0.65 + 0.35 * sin(ang_c * 3.0 - r_c * 14.0 + phase_time * 1.6), smoothstep(0.03, 0.18, r_c));
+            let core_hdr = vec3<f32>(1.55, 0.95, 2.45) * iris_spiral * (core_mask * (0.88 + 0.32 * open_frac) + flare_halo) * clamp(open_frac + flash * 0.7, 0.0, 1.3);
             let core_cov = clamp(core_mask * open_frac * 0.96, 0.0, 1.0);
             accum = accum + trans * core_hdr;
             trans = trans * (1.0 - core_cov);
 
             // Clean jitter-free crackling pink-white lightning arcs branching in 3 discrete sectors around the vortex rim
             let t_tick = floor(phase_time * 6.0);
-            let arc_w = abs(sin(ang_c * 3.0 + t_tick * 1.9 + zp_er_fbm3(vec3<f32>(rx_c, ry_c, t_tick * 3.7) * 0.08) * 6.5));
-            let arc_rad_dist = abs(r_c - (0.78 + 0.25 * (zp_er_vnoise3(vec3<f32>(cos(ang_c) * 3.0, sin(ang_c) * 3.0, t_tick * 2.3)) - 0.5)));
-            let arc_gate = smoothstep(0.58, 0.85, zp_er_vnoise3(vec3<f32>(cos(ang_c) * 2.2, sin(ang_c) * 2.2, t_tick * 1.7)));
+            let arc_w = abs(sin(ang_c * 3.0 + t_tick * 1.9 + zp_er_fbm2(vec2<f32>(rx_c, ry_c) * 0.08 + vec2<f32>(t_tick * 3.7, -t_tick * 2.1)) * 6.5));
+            let arc_rad_dist = abs(r_c - (0.78 + 0.25 * (zn_noise2(vec2<f32>(cos(ang_c) * 3.0 + t_tick * 2.3, sin(ang_c) * 3.0 - t_tick * 1.7)) - 0.5)));
+            let arc_gate = smoothstep(0.58, 0.85, zn_noise2(vec2<f32>(cos(ang_c) * 2.2 + t_tick * 1.7, sin(ang_c) * 2.2 + t_tick * 1.3)));
             let arc_thin = exp(-arc_w * 28.0) * exp(-arc_rad_dist * 18.0) * arc_gate * smoothstep(0.05, 0.35, open_frac);
             accum = accum + (0.25 + 0.75 * trans) * vec3<f32>(5.5, 1.6, 4.8) * arc_thin;
         }
@@ -222,7 +191,7 @@ fn zp_er_post(input: PostInput) -> vec4<f32> {
     }
 
     let t_scene = select(1e6, length(view_position(input.uv, input.depth)), input.depth > 0.0);
-    let jitter = zn_ign(input.pixel, frame.frame_index);
+    let jitter = 0.5;
 
     var trans = 1.0;
     let hdr = zp_er_eval_portal(

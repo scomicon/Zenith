@@ -32,9 +32,9 @@ fn sky_filmic(x: f32) -> f32 {
 }
 
 fn sky_filmic_agx(x: f32) -> f32 {
-    let a = 0.10;
-    let b = 0.44;
-    let c = 0.085;
+    let a = 0.056;
+    let b = 0.41;
+    let c = 0.090;
     if (x > 1.0) {
         let r = 1.0 / x;
         return (1.0 + a * r) / (1.0 + b * r + c * r * r);
@@ -69,17 +69,17 @@ fn zp_eye_adaptation_ev() -> f32 {
 fn zp_tonemap_agx(color: vec3<f32>, headroom: f32) -> vec3<f32> {
     let lum_w = select(vec3<f32>(0.2126, 0.7152, 0.0722), frame.luminance, dot(frame.luminance, vec3<f32>(1.0)) > 0.1);
     let lum = max(dot(color, lum_w), 0.0);
-    let inset = mix(color, vec3<f32>(lum), 0.14);
+    let inset = mix(color, vec3<f32>(lum), 0.09);
     let mapped = vec3<f32>(
         zp_agx_channel(inset.r, headroom),
         zp_agx_channel(inset.g, headroom),
         zp_agx_channel(inset.b, headroom)
     );
     let mapped_lum = zp_agx_channel(lum, headroom);
-    let desat = smoothstep(0.65, 6.0, lum) * 0.62;
+    let desat = smoothstep(1.15, 8.0, lum) * 0.52;
     var out_c = mix(mapped, vec3<f32>(mapped_lum), desat);
     let out_lum = dot(out_c, lum_w);
-    let mid_punch = 1.0 + 0.14 * (1.0 - desat) * smoothstep(0.01, 0.22, out_lum);
+    let mid_punch = 1.0 + 0.12 * (1.0 - desat) * smoothstep(0.015, 0.42, out_lum);
     out_c = max(mix(vec3<f32>(out_lum), out_c, mid_punch), vec3<f32>(0.0));
     return clamp(out_c, vec3<f32>(0.0), vec3<f32>(headroom));
 }

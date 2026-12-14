@@ -72,7 +72,7 @@ several stages). A `choice` is a `u32` holding the index of the value. `shadows_
 | `volumetric_light` | f32 | `post/volumetric.wgsl`, `post/compose.wgsl` |
 | `bloom` | f32 | `post/bloom_down_a.wgsl`, `post/bloom_wide.wgsl`, `post/grade.wgsl` |
 | `fxaa` | bool | `post/fxaa.wgsl` |
-| `morphological_aa` | bool | `post/smaa_edges.wgsl`, `post/smaa_weights.wgsl`, `post/fxaa.wgsl`; experimental alternative with Edge smoothing enabled |
+| `taa` | bool | `post/taa.wgsl`, `post/taa_store.wgsl`, `post/fxaa.wgsl`, `post/grade.wgsl`; temporal reprojection + YCoCg variance clipping + CAS sharpening |
 | `color_mood`, `lens_flare`, `depth_of_field`, `focus_distance`, `camera_motion_blur` | choice, f32, f32, f32, f32 | Image options in `post/optics.wgsl`; `compute/optics_sources.wgsl` locates the flare sources |
 | `temporal_ao`, `temporal_ssr`, `temporal_light` | bool | Corresponding AO, SSR, and volume passes; experimental, off by default |
 | `saturation` | f32 | `post/grade.wgsl` |
@@ -110,9 +110,9 @@ portal when `frame.dimension == 1` before `bloom_down_a`.
 | 8 | `bloom_down_a.wgsl` | `bloom_a` (1/2) | `scene_color` (`previous` in The End) |
 | 9 | `bloom_down_b.wgsl` | `bloom_b` (1/4) | `bloom_a` |
 | 10 | `bloom_wide.wgsl` | `bloom_wide` (1/4) | `bloom_b` |
-| 11 | `smaa_edges.wgsl` | `zp_edges` | `previous` |
-| 12 | `smaa_weights.wgsl` | `zp_edge_weights` | `zp_edges` |
-| 13 | `fxaa.wgsl` | chain | `previous`, `zp_edge_weights` in morphological mode |
+| 11 | `taa.wgsl` | chain | `previous`, `zp_taa_history` |
+| 12 | `taa_store.wgsl` | `zp_taa_history` | `previous` |
+| 13 | `fxaa.wgsl` | chain | `previous` |
 | 14 | `compute/optics_sources.wgsl` | `zp_shared[1..3]` (flare sources) | anti-aliased scene, depth, and surface metadata |
 | 15 | `grade.wgsl` | window | `previous`, depth and surface, bloom pyramid, `zp_shared` (exposure, optical sources) |
 
@@ -128,8 +128,8 @@ scene, and applies one bounded linear gain before tonemapping. Switch off Meter 
 eye-light metering, or Auto Exposure to keep only manual EV. The End retains its authored exposure.
 
 Temporal modes use camera reprojection without projection jitter. They keep current AO sample counts and reject
-history on sky, unstable surfaces, or depth mismatch. The morphology prototype estimates edge coverage without
-temporal accumulation. FXAA remains the default. Volumetric light runs only in the Overworld and retains its
+history on sky, unstable surfaces, or depth mismatch. Anti-aliasing combines TAA (`post/taa.wgsl` + `post/taa_store.wgsl`)
+with selective 1-px ridge FXAA (`post/fxaa.wgsl`) and FidelityFX CAS sharpening (`post/grade.wgsl`). Volumetric light runs only in the Overworld and retains its
 depth-aware tent filter before composition.
 
 Image → **Color Mood** offers Natural, Cinematic, Warm Film, Nordic Cold, and Fantasy. Natural keeps the original

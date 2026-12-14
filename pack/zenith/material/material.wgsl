@@ -31,23 +31,28 @@ fn material(input: MaterialInput) -> Surface {
 
     var out_alpha = input.albedo.a;
     if input.translucent {
-        // Grazing Fresnel boosts reflectivity & subtle opacity on stained glass and ice.
+        let is_ice = (input.tags & TAG_ICE) != 0u;
+        let is_glass = (input.tags & TAG_GLASS) != 0u || input.material == MAT_ID_GLASS_ICE || is_ice;
+        let is_jelly = (input.tags & TAG_HONEY) != 0u || (!is_glass && input.translucent && input.fluid == 0u);
+        let is_glossy_trans = is_glass || is_jelly;
+        let trans_smooth_w = smoothstep(0.25, 0.75, surf.smoothness);
+        let trans_refl_w = select(trans_smooth_w * 0.35, select(1.0, trans_smooth_w, pbr_specular), is_glossy_trans);
+
+        // Grazing Fresnel boosts reflectivity & subtle opacity on stained glass, ice, and glossy translucents.
         let V = mat_safe_normalize(-input.position);
         let geom_n = mat_safe_normalize(input.normal);
         let ndotv = max(dot(surf.normal, V), 0.0);
         let f_glass = mat_fresnel_schlick_scalar(ndotv, zn_luma(surf.f0));
-        out_alpha = clamp(input.albedo.a + f_glass * 0.45 * (1.0 - input.albedo.a), 0.02, 1.0);
+        out_alpha = clamp(input.albedo.a + f_glass * 0.45 * trans_refl_w * (1.0 - input.albedo.a), 0.02, 1.0);
         // Preserve crisp specular highlights above translucent tint when exposed to sky light.
         let sky_vis = smoothstep(0.05, 0.75, input.light.y);
         let refl_dir = reflect(-V, surf.normal);
         let glass_refl = mat_sky_reflection_color(refl_dir) * sky_vis;
-        lit = lit + glass_refl * (f_glass * 0.24);
+        lit = lit + glass_refl * (f_glass * 0.24 * trans_refl_w);
 
-        let is_ice = (input.tags & TAG_ICE) != 0u;
-        let is_glass = (input.tags & TAG_GLASS) != 0u || input.material == MAT_ID_GLASS_ICE || is_ice;
-        if glass_refraction && is_glass {
+        if glass_refraction && (is_glass || is_jelly) {
             let fog_t = vanilla_fog(input.position);
-            let frame_start = select(0.72, 0.85, is_ice);
+            let frame_start = select(0.72, 0.85, is_ice || is_jelly);
             let border_fade = 1.0 - smoothstep(frame_start, 0.97, input.albedo.a);
             let refract_w = border_fade * (1.0 - smoothstep(0.05, 0.45, fog_t));
             if refract_w > 0.001 {
@@ -80,15 +85,18 @@ fn material(input: MaterialInput) -> Surface {
                     let glass_chroma = base_albedo / max_c;
                     var trans_tint: vec3<f32>;
                     if is_ice {
-                        trans_tint = mix(vec3<f32>(0.86, 0.94, 0.99), base_albedo * 1.15, clamp(input.albedo.a * 0.55, 0.18, 0.55));
+                        trans_tint = mix(vec3<f32>(0.74, 0.88, 0.96), base_albedo * 1.02, clamp(input.albedo.a * 0.48, 0.16, 0.48));
+                    } else if is_jelly {
+                        let tint_str = clamp(input.albedo.a * 1.05, 0.35, 0.85);
+                        trans_tint = mix(vec3<f32>(1.0), mix(glass_chroma, base_albedo * 1.55, 0.55), tint_str);
                     } else {
                         let tint_str = clamp(input.albedo.a * 1.15, 0.25, 0.88);
                         trans_tint = mix(vec3<f32>(1.0), mix(glass_chroma, base_albedo * 1.35, 0.45), tint_str);
                     }
 
                     let transmitted = refr_col * trans_tint;
-                    let surface_scatter = lit * clamp(input.albedo.a * select(0.26, 0.40, is_ice), 0.06, 0.52);
-                    let refl_add = glass_refl * clamp(f_glass * select(1.15, 0.85, is_ice), 0.02, 0.85);
+                    let surface_scatter = lit * clamp(input.albedo.a * select(select(0.26, 0.36, is_jelly), 0.22, is_ice), 0.06, 0.52);
+                    let refl_add = glass_refl * clamp(f_glass * select(1.15, 0.62, is_ice), 0.02, 0.85);
                     let lit_refr = transmitted * (1.0 - clamp(f_glass * 0.65, 0.0, 0.65)) + surface_scatter + refl_add;
 
                     let out_a = mix(out_alpha, 1.0, refract_w);

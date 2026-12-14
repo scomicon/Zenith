@@ -192,7 +192,7 @@ sprites = [
 id = "polished"
 sprites = [
     "block/polished_*",
-    "block/smooth_*",
+    "block/smooth_quartz*",
     "block/quartz_*",
     "block/amethyst_block",
     "block/budding_amethyst",
@@ -275,15 +275,25 @@ sprites = [
     "block/*_wood",
     "block/*_stem",
     "block/*_stem_top",
+    "block/bamboo_mosaic",
+    "block/hay_block*",
+    "block/bookshelf",
+    "block/crafting_table*",
     "block/dirt",
     "block/coarse_dirt",
     "block/rooted_dirt",
+    "block/dirt_path*",
+    "block/farmland*",
     "block/grass_block_top",
     "block/grass_block_side",
+    "block/grass_block_side_overlay",
+    "block/grass_block_snow",
     "block/podzol_top",
     "block/podzol_side",
     "block/mycelium_top",
     "block/mycelium_side",
+    "block/*_nylium",
+    "block/*_nylium_side",
     "block/moss_block",
     "block/mud",
     "block/clay",
@@ -392,6 +402,10 @@ id = 21
 sprites = ["block/lava_*"]
 
 [[materials]]
+id = 40
+sprites = ["block/*_ore", "block/ancient_debris_*", "block/gilded_blackstone"]
+
+[[materials]]
 id = 30
 sprites = [
     "block/iron_*",
@@ -410,7 +424,7 @@ sprites = [
 id = 31
 sprites = [
     "block/polished_*",
-    "block/smooth_*",
+    "block/smooth_quartz*",
     "block/quartz_*",
     "block/amethyst_*",
     "block/budding_amethyst",
@@ -430,10 +444,6 @@ sprites = [
     "block/blue_ice",
     "block/frosted_ice_*",
 ]
-
-[[materials]]
-id = 40
-sprites = ["block/*_ore", "block/ancient_debris_*", "block/gilded_blackstone"]
 
 [[materials]]
 id = 41
@@ -723,14 +733,14 @@ output = "bloom_wide"
 scale = 0.25
 
 [[post]]
-file = "post/smaa_edges.wgsl"
-name = "Morphological edges"
-output = "zp_edges"
+file = "post/taa.wgsl"
+files = ["post/reprojection.wgsl"]
+name = "Temporal anti-aliasing"
 
 [[post]]
-file = "post/smaa_weights.wgsl"
-name = "Morphological weights"
-output = "zp_edge_weights"
+file = "post/taa_store.wgsl"
+name = "Temporal history store"
+output = "zp_taa_history"
 
 [[post]]
 file = "post/fxaa.wgsl"
@@ -840,20 +850,20 @@ id = "fxaa"
 name = "Edge smoothing"
 type = "bool"
 default = true
-description = "Enable spatial anti-aliasing. Uses FXAA unless Morphological AA is enabled."
+description = "Spatial edge anti-aliasing after temporal resolve to smooth static block staircases and foliage."
 
 [[options]]
-id = "morphological_aa"
-name = "Morphological AA (Experimental)"
+id = "taa"
+name = "Temporal Anti-Aliasing (TAA)"
 type = "bool"
-default = false
-description = "Use a spatial SMAA-inspired filter instead of FXAA. Edge smoothing must be enabled."
+default = true
+description = "Reproject prior frames with Catmull-Rom filtering, YCoCg variance clipping and contrast-adaptive sharpening (CAS) to suppress block-border and foliage shimmer."
 
 [[options]]
 id = "saturation"
 name = "Saturation"
 type = "float"
-default = 1.05
+default = 1.06
 min = 0.0
 max = 2.0
 step = 0.05
@@ -865,7 +875,7 @@ name = "Color Mood"
 description = "Natural keeps Zenith's original colors. The other looks change shadows, midtones and highlights."
 type = "choice"
 values = ["Natural", "Cinematic", "Warm Film", "Nordic Cold", "Fantasy"]
-default = "Natural"
+default = "Cinematic"
 
 [[options]]
 id = "lens_flare"
@@ -951,7 +961,7 @@ id = "atmospheric_fog"
 name = "Height Fog & Aerial Perspective"
 description = "Density of the haze, valley fog and aerial perspective (distant terrain and the horizon), dawn mist over water and outdoor biome lighting. 0 turns them off."
 type = "float"
-default = 1.0
+default = 0.1
 min = 0.0
 max = 2.0
 step = 0.1
@@ -1295,7 +1305,7 @@ items = ["quality_mode", "ao_strength", "temporal_ao", "volumetric_light", "temp
 id = "image"
 name = "Image"
 description = "Bloom, anti-aliasing, exposure and tone curve."
-items = ["bloom", "fxaa", "morphological_aa", "auto_exposure", "histogram_exposure", "exposure_bias", "tonemap_curve", "saturation", "color_mood", "lens_flare", "depth_of_field", "focus_distance", "camera_motion_blur"]
+items = ["bloom", "taa", "fxaa", "auto_exposure", "histogram_exposure", "exposure_bias", "tonemap_curve", "saturation", "color_mood", "lens_flare", "depth_of_field", "focus_distance", "camera_motion_blur"]
 
 [[pages]]
 id = "sky"

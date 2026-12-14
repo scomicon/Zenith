@@ -1,12 +1,11 @@
-// src: Tomasi and Manduchi 1998, Bilateral Filtering for Gray and Color Images (range-weighted filter); Jimenez et al., SIGGRAPH 2016 (GTAO multi-bounce approximation); screen-space contact shadows; Wenzel, GDC 2006 and Hillaire, EGSR 2020 (height fog and aerial perspective); Perlin 2002 (3D quintic value noise and domain-warped volumetric fBm); Horizon Shader API 0.2 (kept biome weights).
+// src: Tomasi and Manduchi 1998, Bilateral Filtering for Gray and Color Images (depth- and normal-weighted filter); Jimenez et al., SIGGRAPH 2016 (GTAO multi-bounce approximation); screen-space contact shadows; Wenzel, GDC 2006 and Hillaire, EGSR 2020 (height fog and aerial perspective); Perlin 2002 (3D quintic value noise and domain-warped volumetric fBm); Horizon Shader API 0.2 (surface_at, kept biome weights).
 // Pass 6: apply ambient occlusion, screen-space contact shadows, height fog / aerial perspective and volumetric light to the world's picture.
 //
 // First pass that advances `previous`: input.color is the world's picture.
 //
-// AO filter: the GTAO pass jitters its slice angles with a 4x4 ordered pattern (period 4 in its pixels), so a 4x4
-// box over `ao` integrates the pattern exactly. Each tap is weighted by how close its stored camera
-// distance (ao.g) is to this pixel's, so occlusion does not bleed over depth edges (a depth-aware /
-// cross-bilateral filter, Tomasi & Manduchi, "Bilateral Filtering for Gray and Color Images", ICCV 1998).
+// AO filter: centered 3x3 cross-bilateral filter over `ao`, weighting each tap by stored camera distance
+// (`ao.g`) and decoded surface normal (`ao.b` vs `surface_at`), so occlusion never bleeds across
+// depth discontinuities or orthogonal block risers and tops (Tomasi & Manduchi, ICCV 1998).
 //
 // AO is applied to the final colour, since the material stage's light is already summed there: it is
 // weakened where the pixel is bright (direct sunlight hides contact shadows less than ambient light does).
@@ -26,11 +25,11 @@ override contact_shadows: bool = true;
 // The Zenith Engine mod casts the sun's shadows near the camera: no contact shadows on top of them.
 override engine_shadows: bool = false;
 override quality_mode: u32 = 1u;
-override atmospheric_fog: f32 = 1.0;
+override atmospheric_fog: f32 = 0.1;
 
-const ZP_AO_POWER: f32 = 1.6;
-const ZP_ATMO_HORIZON: vec2<f32> = vec2<f32>(0.0, 0.22); // elevations of the sky the aerial perspective takes
-const ZP_ATMO_AMBIENT_GAIN: f32 = 0.92;
+const ZP_AO_POWER: f32 = 1.20;
+const ZP_ATMO_HORIZON: vec2<f32> = vec2<f32>(0.04, 0.32); // elevations of the sky the aerial perspective takes
+const ZP_ATMO_AMBIENT_GAIN: f32 = 0.72;
 const ZP_CONTACT_STEPS: vec4<i32> = vec4<i32>(8, 12, 16, 28);
 
 // J. Jimenez, X. Wu, A. Pesce, A. Jarosz, SIGGRAPH 2016: Multi-bounce GTAO approximation.
@@ -40,14 +39,15 @@ fn zp_gtao_multibounce(visibility: f32, albedo: vec3<f32>) -> vec3<f32> {
     let a =  2.0404 * alb - vec3<f32>(0.3324);
     let b = -4.7951 * alb + vec3<f32>(0.6417);
     let c =  2.7552 * alb + vec3<f32>(0.6903);
-    return clamp(max(vec3<f32>(x), ((x * a + b) * x + c) * x), vec3<f32>(0.0), vec3<f32>(1.0));
+    let bounce = max(vec3<f32>(x), ((x * a + b) * x + c) * x);
+    return clamp(mix(vec3<f32>(x), bounce, 0.78), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn zp_estimate_albedo(colour: vec3<f32>) -> vec3<f32> {
     let luma = zn_luma(colour);
     let max_c = max(max(colour.r, colour.g), max(colour.b, 1e-4));
     let chroma = colour / max_c;
-    let refl_mag = clamp(pow(luma / (luma + 0.35), 0.45) * 0.78, 0.16, 0.78);
+    let refl_mag = clamp(pow(luma / (luma + 0.35), 0.45) * 0.78, 0.24, 0.82);
     return clamp(chroma * refl_mag, vec3<f32>(0.02), vec3<f32>(0.88));
 }
 
@@ -55,13 +55,13 @@ fn zp_contact_shadow(input: PostInput, P: vec3<f32>, dist: f32, colour: vec3<f32
     if (!contact_shadows || engine_shadows || frame.dimension != 0 || frame.has_shadow == 0u || frame.eye_in != 0u) {
         return 0.0;
     }
-    let dist_fade = smoothstep(0.25, 0.65, dist) * (1.0 - smoothstep(26.0, 44.0, dist));
+    let dist_fade = smoothstep(0.25, 0.65, dist) * (1.0 - smoothstep(10.0, 20.0, dist));
     if (dist_fade <= 0.001) {
         return 0.0;
     }
     let L = frame.light_direction;
     let body_w = zn_celestial_weights(frame.sun_direction.y, frame.moon_direction.y);
-    let light_elev = max(body_w.x, body_w.y * 0.35);
+    let light_elev = max(body_w.x, body_w.y * 0.18);
     let storm = clamp(frame.rain * 0.72 + frame.thunder * 0.28, 0.0, 1.0);
     let weather_w = 1.0 - storm * 0.75;
     if (light_elev * weather_w <= 0.01 || L.y <= 0.04) {
@@ -94,6 +94,8 @@ fn zp_contact_shadow(input: PostInput, P: vec3<f32>, dist: f32, colour: vec3<f32
     let jitter = zn_ign(input.pixel, 0u);
     let thickness = clamp(0.10 + 0.008 * dist, 0.10, 0.28);
 
+    let ss_dims = vec2<i32>(textureDimensions(scene_surface));
+    let ss_max = max(ss_dims - vec2<i32>(1), vec2<i32>(0));
     var occ = 0.0;
     for (var i = 0; i < 16; i = i + 1) {
         if (i >= steps) {
@@ -112,19 +114,23 @@ fn zp_contact_shadow(input: PostInput, P: vec3<f32>, dist: f32, colour: vec3<f32
         if (length((ray_uv - input.uv) * frame.resolution) < 1.25) {
             continue;
         }
-        let sd = depth_at(ray_uv);
-        if (sd <= 0.0) {
+        let ss_cell = clamp(vec2<i32>(ray_uv * vec2<f32>(ss_dims)), vec2<i32>(0), ss_max);
+        let ss = bitcast<vec4<f32>>(textureLoad(scene_surface, ss_cell, 0));
+        let sd = ss.w;
+        if (sd <= 0.0 || (ss.z > 0.5 && ss.z < 1.5)) {
             continue;
         }
         let ndc_z = clip.z / clip.w;
         if (ndc_z < sd) {
             let S = view_position(ray_uv, sd);
             let delta = length(Q) - length(S);
-            if (delta > 0.015 && delta < thickness && dot(S - P, N) > 0.02) {
+            let step_h = dot(S - P, N);
+            if (delta > 0.015 && delta < thickness && step_h > 0.14) {
                 let edge = min(min(ray_uv.x, 1.0 - ray_uv.x), min(ray_uv.y, 1.0 - ray_uv.y));
                 let edge_fade = smoothstep(0.0, 0.04, edge);
                 let ray_fade = 1.0 - smoothstep(0.65, 1.0, t / max_len);
-                occ = max(occ, edge_fade * ray_fade);
+                let step_fade = smoothstep(0.14, 0.28, step_h);
+                occ = max(occ, edge_fade * ray_fade * step_fade);
                 break;
             }
         }
@@ -132,7 +138,7 @@ fn zp_contact_shadow(input: PostInput, P: vec3<f32>, dist: f32, colour: vec3<f32
 
     let foliage_scale = select(1.0, 0.55, surf.data > 0.5);
     let emissive_guard = 1.0 / (1.0 + zn_luma(colour) * 0.45);
-    return clamp(0.48 * occ * dist_fade * light_elev * weather_w * sm_gate * foliage_scale * emissive_guard, 0.0, 0.52);
+    return clamp(0.34 * occ * dist_fade * light_elev * weather_w * sm_gate * foliage_scale * emissive_guard, 0.0, 0.38);
 }
 
 // Reuse the existing fog control for outdoor biome lighting.
@@ -146,7 +152,7 @@ fn zp_outdoor_climate() -> vec3<f32> {
 
 fn zp_climate_irradiance(colour: vec3<f32>, climate: vec3<f32>, strength: f32) -> vec3<f32> {
     let gain = vec3<f32>(1.0) + climate.x * vec3<f32>(0.14, 0.035, -0.19)
-        + climate.y * vec3<f32>(-0.09, 0.07, -0.045) + climate.z * vec3<f32>(-0.11, 0.025, 0.19);
+        + climate.y * vec3<f32>(-0.03, 0.015, 0.025) + climate.z * vec3<f32>(-0.11, 0.025, 0.19);
     let neutral_gain = gain / max(0.01, dot(gain, vec3<f32>(0.2126, 0.7152, 0.0722)));
     return mix(colour, colour * neutral_gain, strength * (1.0 - smoothstep(0.85, 2.0, zn_luma(colour))));
 }
@@ -154,7 +160,7 @@ fn zp_climate_irradiance(colour: vec3<f32>, climate: vec3<f32>, strength: f32) -
 fn zp_climate_haze(day_haze: vec3<f32>, climate: vec3<f32>) -> vec3<f32> {
     let weight = clamp(dot(climate, vec3<f32>(0.63, 0.79, 0.61)), 0.0, 1.0);
     let tint = climate.x * vec3<f32>(0.53, 0.36, 0.19) * 0.63
-        + climate.y * vec3<f32>(0.21, 0.30, 0.25) * 0.79
+        + climate.y * vec3<f32>(0.24, 0.31, 0.36) * 0.79
         + climate.z * vec3<f32>(0.34, 0.49, 0.69) * 0.61;
     return day_haze * (1.0 - weight) + tint;
 }
@@ -226,8 +232,12 @@ fn zp_atmospheric_fog(P: vec3<f32>, dist: f32, colour_in: vec3<f32>, climate: ve
         }
         let ash_raw = select(0.5, ash_sum / max(ash_w, 1e-4), ash_w > 0.001);
         let ash_wisp = mix(0.5, smoothstep(0.24, 0.78, ash_raw), clamp(ash_w, 0.0, 1.0));
-        let n_fog = clamp((1.0 - exp(-max(dist - 16.0, 0.0) * 0.0042 * atmospheric_fog)) * 0.24 * edge_guard * mix(0.78, 1.26, ash_wisp), 0.0, 0.35);
-        let n_base = max(frame.fog_color, vec3<f32>(0.03, 0.01, 0.005)) * (1.0 + smoothstep(0.1, -0.3, ray_dir.y) * 0.35);
+        let fog_scale = clamp(0.45 + atmospheric_fog * 0.55, 0.0, 1.25) * smoothstep(0.0, 0.04, atmospheric_fog);
+        let depth_mist = (1.0 - exp(-max(dist - 4.0, 0.0) * 0.022 * fog_scale)) * 0.26;
+        let ash_mist = (1.0 - exp(-max(dist - 16.0, 0.0) * 0.008 * atmospheric_fog)) * 0.18;
+        let n_fog = clamp((depth_mist + ash_mist) * edge_guard * mix(0.78, 1.26, ash_wisp), 0.0, 0.38);
+        let n_base = (max(frame.fog_color, vec3<f32>(0.035, 0.012, 0.005)) + vec3<f32>(0.024, 0.008, 0.002))
+            * (1.0 + smoothstep(0.1, -0.3, ray_dir.y) * 0.35);
         let n_col = n_base * mix(0.88, 1.14, ash_wisp);
         return mix(colour, n_col, n_fog);
     }
@@ -282,45 +292,77 @@ fn zp_atmo_ambient(ray_dir: vec3<f32>, climate: vec3<f32>) -> vec3<f32> {
     if lut.a > 0.5 {
         ambient = lut.rgb;
     }
-    ambient = mix(ambient, zp_climate_haze(ambient, climate), 0.45);
+    ambient = mix(ambient, zp_climate_haze(ambient, climate), 0.12);
     let overcast = mix(vec3<f32>(0.009, 0.013, 0.022), vec3<f32>(0.18, 0.22, 0.27), daylight);
     return mix(ambient * ZP_ATMO_AMBIENT_GAIN, overcast, storm * 0.75);
 }
 
+fn zp_ao_decode_normal(key: f32) -> vec3<f32> {
+    let k = u32(round(key));
+    let q = vec3<f32>(
+        f32(k & 7u),
+        f32((k >> 3u) & 7u),
+        f32((k >> 6u) & 7u),
+    );
+    let n = (q / 7.0) * 2.0 - vec3<f32>(1.0);
+    let len2 = dot(n, n);
+    return select(vec3<f32>(0.0, 1.0, 0.0), n * inverseSqrt(len2), len2 > 1e-6);
+}
+
 fn zp_ao_filtered(uv: vec2<f32>, dist: f32) -> f32 {
-    let dims = vec2<f32>(textureDimensions(ao));
-    let base = vec2<i32>(floor(uv * dims)) - vec2<i32>(2, 2);
-    let max_texel = vec2<i32>(dims) - vec2<i32>(1, 1);
+    let dims_i = vec2<i32>(textureDimensions(ao));
+    let dims = vec2<f32>(dims_i);
+    let max_texel = max(dims_i - vec2<i32>(1, 1), vec2<i32>(0, 0));
+    let center = clamp(vec2<i32>(round(uv * dims - vec2<f32>(0.5))), vec2<i32>(0, 0), max_texel);
+
+    let res_i = max(vec2<i32>(frame.resolution), vec2<i32>(1, 1));
+    let surf_texel = clamp(vec2<i32>(uv * frame.resolution), vec2<i32>(0, 0), res_i - vec2<i32>(1, 1));
+    let surf = surface_at(surf_texel);
+    let has_normal = surf.present && dot(surf.normal, surf.normal) > 0.5;
+    let surf_n = select(vec3<f32>(0.0), normalize(surf.normal), has_normal);
+
     var sum = 0.0;
     var weight = 0.0;
-    for (var y = 0; y < 4; y = y + 1) {
-        for (var x = 0; x < 4; x = x + 1) {
-            let texel = clamp(base + vec2<i32>(x, y), vec2<i32>(0, 0), max_texel);
+    var depth_sum = 0.0;
+    var depth_weight = 0.0;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let texel = clamp(center + vec2<i32>(x, y), vec2<i32>(0, 0), max_texel);
             let s = textureLoad(ao, texel, 0);
-            let w = 1.0 - clamp(abs(s.g - dist) / (0.08 * dist + 0.25), 0.0, 1.0);
+            if (s.g <= 0.0) {
+                continue;
+            }
+            let dw = 1.0 - clamp(abs(s.g - dist) / (0.025 * dist + 0.10), 0.0, 1.0);
+            let dw_fb = 1.0 - clamp(abs(s.g - dist) / (0.06 * dist + 0.25), 0.0, 1.0);
+            depth_sum = depth_sum + s.r * dw_fb;
+            depth_weight = depth_weight + dw_fb;
+
+            var nw = 1.0;
+            if (has_normal && s.b > 0.0) {
+                let tap_n = zp_ao_decode_normal(s.b);
+                nw = smoothstep(0.60, 0.92, max(dot(surf_n, tap_n), 0.0));
+            }
+            let w = dw * nw;
             sum = sum + s.r * w;
             weight = weight + w;
         }
     }
-    if (weight < 1e-3) {
-        let c = textureLoad(ao, clamp(vec2<i32>(floor(uv * dims)), vec2<i32>(0, 0), max_texel), 0);
-        return c.r;
-    }
-    return sum / weight;
+    let fallback = (depth_sum + 1.5) / (depth_weight + 1.5);
+    return (sum + max(0.8 - weight, 0.0) * fallback) / max(weight, 0.8);
 }
 
 fn zp_light_filtered(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     let dims = vec2<i32>(textureDimensions(vlight));
     let p = uv * vec2<f32>(dims) - vec2<f32>(0.5);
-    let base = vec2<i32>(floor(p)) - vec2<i32>(1);
-    let f = fract(p);
+    let center = vec2<i32>(round(p));
+    let f = p - vec2<f32>(center);
     var sum = vec3<f32>(0.0);
     var total = 0.0;
     var nearest = vec3<f32>(0.0);
     var nearest_gap = 1e9;
-    for (var y = 0; y < 4; y++) {
-        for (var x = 0; x < 4; x++) {
-            let texel = clamp(base + vec2<i32>(x, y), vec2<i32>(0), dims - vec2<i32>(1));
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let texel = clamp(center + vec2<i32>(x, y), vec2<i32>(0), dims - vec2<i32>(1));
             let tap_uv = (vec2<f32>(texel) + vec2<f32>(0.5)) / vec2<f32>(dims);
             let tap_depth = depth_at(tap_uv);
             // The closest tap in depth, for pixels no tap matches (see below).
@@ -333,14 +375,14 @@ fn zp_light_filtered(uv: vec2<f32>, depth: f32) -> vec3<f32> {
             var range_weight = 1.0;
             if (depth > 0.0) {
                 // Own choice: relative reversed-depth tolerance; no view-space
-                // reconstruction needed for the 16 filter taps.
+                // reconstruction needed for the 9 filter taps.
                 let difference = abs(tap_depth - depth) / max(depth, 1e-6);
                 // Wide enough that a leaf and the canopy right behind it share samples: a tight test left single
                 // noisy taps on foliage, which crawled as the camera moved.
                 range_weight = 1.0 - smoothstep(0.08, 0.30, difference);
             }
-            let offset = vec2<f32>(f32(x - 1), f32(y - 1));
-            let tent = max(vec2<f32>(0.0), vec2<f32>(1.0) - abs(offset - f) * 0.5);
+            let offset = vec2<f32>(f32(x), f32(y));
+            let tent = max(vec2<f32>(0.0), vec2<f32>(1.0) - abs(offset - f) * 0.666667);
             let weight = tent.x * tent.y * range_weight;
             sum += textureLoad(vlight, texel, 0).rgb * weight;
             total += weight;
@@ -514,14 +556,19 @@ fn post(input: PostInput) -> vec4<f32> {
         scene_distance = dist;
 
         if (ao_strength > 0.0) {
-            let visibility = pow(zp_ao_filtered(input.uv, dist), ZP_AO_POWER);
+            let surf_ao = surface_at(vec2<i32>(input.pixel));
+            var visibility = 1.0;
+            if (surf_ao.present) {
+                visibility = pow(zp_ao_filtered(input.uv, dist), ZP_AO_POWER);
+            }
             // Own choice: retain gentle underwater contact shadows without the
             // heavy black halos that obscure the seabed and kelp texture detail.
             let water_ao = mix(1.0, 0.35, select(0.0, 1.0, frame.eye_in == 1u));
             let k = ao_strength * water_ao / (1.0 + 0.35 * zn_luma(colour));
+            let k_eff = clamp(min(k, 0.84) + max(k - 0.84, 0.0) * 0.20, 0.0, 0.88);
             let est_albedo = zp_estimate_albedo(colour);
             let ao_rgb = zp_gtao_multibounce(visibility, est_albedo);
-            colour = colour * mix(vec3<f32>(1.0), ao_rgb, clamp(k, 0.0, 1.0));
+            colour = colour * mix(vec3<f32>(1.0), ao_rgb, k_eff);
         }
 
         let c_shadow = zp_contact_shadow(input, P, dist, colour);

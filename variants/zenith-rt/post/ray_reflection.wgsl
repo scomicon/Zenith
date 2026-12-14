@@ -1,11 +1,11 @@
-// src: Turner Whitted, An Improved Illumination Model for Shaded Display, CACM 1980 (secondary reflection rays); Schlick, Eurographics 1994 (Fresnel); Horizon Shader API 0.2 (scene reach and surface metadata).
+// src: Turner Whitted, An Improved Illumination Model for Shaded Display, CACM 1980 (secondary reflection rays); Schlick, Eurographics 1994 & Sébastien Lagarde, 2011 (roughness-attenuated Fresnel); Horizon Shader API 0.2 (scene reach and surface metadata).
 
 fn zp_rt_opaque_reflection(p: vec3<f32>, n: vec3<f32>, direction: vec3<f32>, smoothness: f32, data: f32) -> vec4<f32> {
     if frame.has_ray_tracing == 0u || dot(direction, n) < 0.025 || data > 0.50 {
         return vec4<f32>(0.0);
     }
     let metal_or_gem = data < -0.05 || (data > 0.12 && data < 0.40);
-    let polish = select(smoothstep(0.70, 0.94, smoothness), smoothstep(0.40, 0.80, smoothness), metal_or_gem);
+    let polish = select(smoothstep(0.70, 0.94, smoothness), smoothstep(0.46, 0.84, smoothness), metal_or_gem);
     let weight = polish * (1.0 - smoothstep(32.0, 68.0, length(p)));
     if weight <= 0.001 {
         return vec4<f32>(0.0);
@@ -31,17 +31,21 @@ fn zp_rt_opaque_reflection(p: vec3<f32>, n: vec3<f32>, direction: vec3<f32>, smo
 fn zp_resolve_reflection(base: vec3<f32>, hit_color: vec3<f32>, weight: f32, ndotv: f32, data: f32) -> vec3<f32> {
     let metallic = clamp(-data, 0.0, 1.0);
     let is_gem = data > 0.12 && data < 0.40;
+    let cos_nv = clamp(ndotv, 0.0, 1.0);
     if metallic > 0.05 {
         let chroma_tint = clamp(base / max(zn_luma(base), 0.015), vec3<f32>(0.40), vec3<f32>(1.50));
         let metal_tint = mix(vec3<f32>(0.88), chroma_tint, 0.78);
-        let f_metal = zn_fresnel_schlick(ndotv, metal_tint * 0.65);
+        let f0_m = metal_tint * 0.65;
+        let f_max_m = max(vec3<f32>(mix(0.25, 0.96, clamp(weight, 0.0, 1.0))), f0_m);
+        let f_metal = f0_m + (f_max_m - f0_m) * zn_pow5(1.0 - cos_nv);
         let blend = clamp(f_metal * weight * 0.52 * metallic, vec3<f32>(0.0), vec3<f32>(0.55));
         return mix(base, hit_color * metal_tint, blend) - base;
     }
     let f0 = select(vec3<f32>(0.04), vec3<f32>(0.16), is_gem);
-    let fresnel = zn_fresnel_schlick(ndotv, f0);
+    let f_max = max(vec3<f32>(mix(0.08, 0.92, clamp(weight, 0.0, 1.0))), f0);
+    let fresnel = f0 + (f_max - f0) * zn_pow5(1.0 - cos_nv);
     let blend = clamp(fresnel * weight * select(0.65, 0.85, is_gem), vec3<f32>(0.0), vec3<f32>(0.55));
-    return (hit_color - base * 0.55) * blend;
+    return mix(base, hit_color, blend) - base;
 }
 
 // The traced glossy reflection jitters its ray every frame; averaging it over time (reprojected history, depth gated)

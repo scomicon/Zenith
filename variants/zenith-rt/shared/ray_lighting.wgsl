@@ -6,16 +6,20 @@ const ZN_RT_WINDOW_SOURCES: u32 = 8u;
 const ZN_RT_WINDOW_VOLUME_REACH: f32 = 7.0;
 const ZN_RT_WINDOW_SURFACE_REACH: f32 = 11.0;
 
-// Coloured glass only, by saturation (spread over the brightest channel): vanilla's clear glass
-// streaks reach 0.11-0.33, the palest coloured glass (pink) 0.48, white, light grey, grey and
-// black stained glass 0. Clear glass passing as a coloured window projected its frame texture
-// into the air as large ghost copies of the pane around a lamp behind it.
+// Stained-glass tag bit (19th zero-based [[tags]] entry appended by tools/build-zenith-rt.mjs).
+const ZN_RT_TAG_STAINED_GLASS: u32 = 1u << 19u;
+
+// Coloured stained glass only: require the dedicated stained_glass sprite tag (so clear glass,
+// glass_pane_top and tinted_glass never match regardless of resource pack texture colours) AND
+// linear chromatic spread >= 0.65 * peak (Horizon decodes RayHit.albedo from sRGB to linear;
+// white/grey/black stained glass sit at 0.0 while vanilla's palest coloured glass, pink, is >= 0.75).
 fn zn_rt_stained_glass(hit: RayHit) -> bool {
     let rgb = hit.albedo.rgb;
     let peak = max(max(rgb.r, rgb.g), rgb.b);
     let spread = peak - min(min(rgb.r, rgb.g), rgb.b);
-    return hit.distance >= 0.0 && hit.translucent && (hit.tags & 1u) != 0u && spread >= 0.035
-        && spread >= 0.40 * peak;
+    return hit.distance >= 0.0 && hit.translucent
+        && (hit.tags & ZN_RT_TAG_STAINED_GLASS) != 0u
+        && spread >= 0.035 && spread >= 0.65 * peak;
 }
 
 // The scene is guaranteed inside a square around the camera in world XZ.
@@ -126,8 +130,10 @@ fn zn_rt_sun_visibility(hit: RayHit) -> f32 {
 }
 
 fn zn_rt_transmission(hit: RayHit) -> vec3<f32> {
-    let tint = clamp(hit.albedo.rgb, vec3<f32>(0.08), vec3<f32>(1.0));
-    let glass = mix(vec3<f32>(1.0), tint, clamp(hit.albedo.a * 1.35, 0.0, 0.90));
+    let max_c = max(max(hit.albedo.r, hit.albedo.g), max(hit.albedo.b, 1e-3));
+    let chroma = hit.albedo.rgb / max_c;
+    let tint = mix(chroma * 1.15, clamp(hit.albedo.rgb * 1.65, vec3<f32>(0.06), vec3<f32>(1.5)), 0.40);
+    let glass = mix(vec3<f32>(1.0), tint, clamp(hit.albedo.a * 1.30, 0.0, 0.92)) * mix(1.0, 0.72, hit.albedo.a);
     return select(glass, vec3<f32>(0.60, 0.82, 0.92), hit.fluid == 1u);
 }
 

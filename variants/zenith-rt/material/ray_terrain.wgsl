@@ -20,7 +20,7 @@ fn mat_rt_shadow_weight(p: vec3<f32>, light_dir: vec3<f32>) -> f32 {
 
 // Tangent of the light's angular radius for the soft shadow cone. The real sun is 0.0047; this is deliberately
 // wider (about 1.5 degrees), the way a sky-lit scene looks: penumbrae grow with the distance to the occluder.
-const ZN_RT_SUN_RADIUS: f32 = 0.026;
+const ZN_RT_SUN_RADIUS: f32 = 0.017;
 const ZN_RT_PENUMBRA_RAYS: i32 = 16;
 const ZN_RT_FAR_RIM: f32 = 40.0;     // blocks: past this, the five rays without the penumbra pass
 const ZN_RT_FAR_SINGLE: f32 = 64.0;  // blocks: past this, one ray

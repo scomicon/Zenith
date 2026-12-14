@@ -252,13 +252,13 @@ fn zn_star_layer(d: vec3<f32>, res_y: f32, grid_scale: f32, density_thresh: f32,
     let seed = cell + vec2<f32>(face * 317.0, face * 173.0);
     let random = zn_hash22(seed);
     let offset = fract(grid) - (0.25 + random * 0.5);
-    let width = clamp(grid_scale / max(res_y, 1.0), 0.015, 1.0);
-    let radius = 0.055 + 0.07 * random.x;
+    let width = clamp(0.60 * grid_scale / max(res_y, 1.0), 0.010, 0.85);
+    let radius = 0.025 + 0.042 * random.x;
     let core = 1.0 - smoothstep(max(0.0, radius - width), radius + width, length(offset));
     let coverage = min(1.0, radius * radius / max(width * width, 0.0001));
     let exists = select(0.0, 1.0, zn_hash21(seed + vec2<f32>(41.0, 91.0)) > density_thresh);
     let color = mix(vec3<f32>(0.55, 0.72, 1.0), vec3<f32>(1.0, 0.72, 0.45), random.y * (1.0 - cool_bias));
-    return color * core * coverage * exists * (0.7 + random.x * 1.8);
+    return color * core * coverage * exists * (0.45 + 2.4 * pow(random.x, 2.8));
 }
 
 // Custom cosmic nebula & dual-scale starfield sky for The End (seamless 3D projection).

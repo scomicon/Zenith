@@ -20,7 +20,7 @@ fn zp_meter_ev() -> f32 {
         sum += weight * (-12.0 + (f32(bin) + 0.5) * 0.3125);
         cursor = next;
     }
-    return clamp(log2(0.18) - sum / max(upper - lower, 1.0), -1.75, 1.15);
+    return clamp(log2(0.162) - sum / max(upper - lower, 1.0), -1.85, 0.55);
 }
 
 fn zp_adapt_ev(prior: f32, target_ev: f32, dt: f32) -> f32 {
@@ -34,7 +34,7 @@ fn zp_indoor_ev(ev: f32, eye_sky: f32, eye_block: f32, outdoor_world: bool) -> f
     }
     let room = 1.0 - smoothstep(0.20, 0.78, eye_sky);
     let lamp = smoothstep(0.10, 0.82, eye_block);
-    let gain_limit = mix(1.15, mix(0.81, 0.99, lamp), room);
+    let gain_limit = mix(0.55, mix(0.38, 0.52, lamp), room);
     return min(ev, gain_limit);
 }
 

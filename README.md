@@ -21,7 +21,7 @@ Zenith (not RT) on its highest settings: **Quality mode Ultra**, **Color Mood Ci
 
 ## Variants
 
-- **`pack/zenith` — Zenith:** Rasterized PBR shader pack with PCSS shadows, translucent colored shadows and glass/ice refraction, dispersive optical water caustics, 4-swell water waves with planar/sky reflections, sky-view LUT atmosphere, volumetric rain/snowstorms, powder-snow immersion, pure 3D domain-warped volumetric dawn mist, multi-bounce GTAO, screen-space reflections, bloom pyramid, AgX-inspired HDR tone mapping, histogram auto-exposure, FXAA / morphological AA, cinematic optics, and cosmic End & volcanic Nether skies.
+- **`pack/zenith` — Zenith:** Rasterized PBR shader pack with PCSS shadows, translucent colored shadows and glass/ice refraction, dispersive optical water caustics, 4-swell water waves with planar/sky reflections, sky-view LUT atmosphere, volumetric rain/snowstorms, powder-snow immersion, pure 3D domain-warped volumetric dawn mist, multi-bounce GTAO, screen-space reflections, bloom pyramid, AgX-inspired HDR tone mapping, histogram auto-exposure, TAA + FXAA + CAS, cinematic optics, and cosmic End & volcanic Nether skies.
 - **`variants/zenith-rt` — Zenith RT:** Standalone variant (`id = "zenith_rt"`) assembled from `pack/zenith` that adds hardware ray queries (`[ray_tracing]`):
   - **Reflections:** Traced mirror reflections on smooth terrain, metals, and water (including off-screen blocks and entities within the ray scene).
   - **Reflections + Shadows:** Near-field ray-traced sun/moon shadows plus persistent world-space stained-glass emitter lighting on both air shafts and solid receivers.
