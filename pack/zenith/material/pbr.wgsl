@@ -81,13 +81,13 @@ fn mat_snow_sand_glint(
     // The effect is a faint sparkle on upward-facing grains, never white dots on
     // vertical sand walls. Keep nearby texture detail; remove unresolved grains.
     let dist = length(world_pos - frame.camera_position);
-    let dist_fade = 1.0 - smoothstep(4.0, 20.0, dist);
+    let dist_fade = 1.0 - smoothstep(3.0, 12.0, dist);
     let proj_y = max(abs(frame.projection[1][1]), 0.5);
     let res_y = max(frame.resolution.y, 1.0);
     let px_per_block = (0.5 * res_y * proj_y) / max(dist, 0.25);
     let ndotv = abs(dot(N, V));
     let cell_px = (px_per_block / 26.0) * clamp(ndotv, 0.05, 1.0);
-    let pixel_fade = smoothstep(2.0, 5.0, cell_px);
+    let pixel_fade = smoothstep(3.5, 8.0, cell_px);
     let fade = dist_fade * pixel_fade * smoothstep(0.55, 0.90, N.y);
     if fade <= 0.001 {
         return 0.0;
@@ -102,14 +102,14 @@ fn mat_snow_sand_glint(
     }
     let jitter = mat_safe_normalize(N + vec3<f32>(h1 - 0.5, 0.35, h2 - 0.5) * 0.75);
     let H = mat_safe_normalize(V + L);
-    let glint = pow(max(dot(jitter, H), 0.0), 96.0);
+    let glint = pow(max(dot(jitter, H), 0.0), 36.0);
     // Analytic pixel footprint is conservative at grazing angles. Fade each
     // grain to zero at cell boundaries, avoiding hard hash jumps during walking.
     // fwidth cannot be called here: the caller branches on material and shadows.
     let local = fract(grid.xz);
     let edge = min(min(local.x, 1.0 - local.x), min(local.y, 1.0 - local.y));
     let grain = smoothstep(0.0, max(1.0 / max(cell_px, 1.0), 0.12), edge);
-    return glint * 0.08 * fade * grain;
+    return glint * 0.04 * fade * grain;
 }
 
 struct ProcRelief {
@@ -300,7 +300,7 @@ fn mat_procedural_relief(
     }
     let dist = length(input.position);
     let view_align = smoothstep(0.12, 0.42, abs(dot(geom_n, mat_safe_normalize(-input.position))));
-    let fade = (1.0 - smoothstep(7.0, 18.0, dist)) * (1.0 - smoothstep(0.25, 1.15, tex_lod)) * view_align;
+    let fade = (1.0 - smoothstep(6.0, 15.0, dist)) * (1.0 - smoothstep(0.25, 1.15, tex_lod)) * view_align;
     if fade <= 0.001 {
         return ProcRelief(geom_n, 1.0, 0.0, 0.0);
     }
@@ -308,7 +308,7 @@ fn mat_procedural_relief(
     let tex_size = max(block_texture_size(), vec2<f32>(16.0));
     let step_uv = vec2<f32>(0.55) / tex_size;
     let edge_dist = min(min(sample_uv.x, 1.0 - sample_uv.x), min(sample_uv.y, 1.0 - sample_uv.y));
-    let edge_calm = mix(1.0, smoothstep(0.0, 2.0 * max(step_uv.x, step_uv.y), edge_dist), smoothstep(6.0, 16.0, dist));
+    let edge_calm = mix(1.0, smoothstep(0.0, 2.0 * max(step_uv.x, step_uv.y), edge_dist), smoothstep(5.0, 14.0, dist));
     let relief_fade = fade * edge_calm;
     if relief_fade <= 0.001 {
         return ProcRelief(geom_n, 1.0, 0.0, 0.0);

@@ -5,7 +5,7 @@
 schema = 1
 id = "zenith"
 name = "Zenith"
-version = "0.2.2"
+version = "0.2.3"
 api = "0.2"
 description = "Physically-minded shader pack: shadows, GTAO, volumetric light, bloom, own sky and tone curve."
 license = "MIT"
@@ -465,9 +465,9 @@ blocks = ["torch", "wall_torch", "lantern", "campfire", "jack_o_lantern", "furna
 color = [0.25, 0.78, 1.0]
 blocks = ["soul_torch", "soul_wall_torch", "soul_lantern", "soul_campfire", "soul_fire"]
 
-[[lights]]
-color = [1.15, 0.36, 0.08]
-blocks = ["lava", "magma_block"]
+# Nether lava seas and magma are omitted from Horizon's CPU BlockLight 3D splat list
+# to avoid 30+ ms render-thread stalls and light-slot eviction of soul fire, glowstone,
+# and lanterns; material/lighting.wgsl supplies molten lava-orange default block light in Nether.
 
 [[lights]]
 color = [1.0, 0.14, 0.10]

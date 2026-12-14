@@ -150,7 +150,7 @@ fn post(input: PostInput) -> vec4<f32> {
     // dark cloud around each plant/step. Optical haze already supplies depth.
     let radius = ZP_RADIUS * mix(1.0, 0.4, water);
     let radius_px = min(radius * focal_px / dist, ZP_MAX_RADIUS_PX);
-    if (radius_px < ZP_MIN_RADIUS_PX || dist >= 40.0) {
+    if (radius_px < ZP_MIN_RADIUS_PX || dist >= 30.0) {
         return vec4<f32>(1.0, dist, zp_ao_normal_key(n), 0.0);
     }
 
@@ -243,7 +243,7 @@ fn post(input: PostInput) -> vec4<f32> {
         visibility = visibility + proj_len * (arc_neg + arc_pos);
     }
     visibility = clamp(visibility / f32(zp_slices), 0.0, 1.0);
-    let dist_ao_w = 1.0 - smoothstep(18.0, 40.0, dist);
+    let dist_ao_w = 1.0 - smoothstep(14.0, 30.0, dist);
     let foliage_ao_w = 0.12 * (1.0 - smoothstep(12.0, 28.0, dist));
     visibility = mix(1.0, visibility, select(dist_ao_w, foliage_ao_w, is_foliage));
     if accumulate {

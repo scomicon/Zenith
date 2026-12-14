@@ -140,7 +140,7 @@ fn zp_apply_mood(color: vec3<f32>, mood: u32) -> vec3<f32> {
     if mood == 0u { return color; }
     let lum = max(dot(color, frame.luminance), 0.0);
     let bright = smoothstep(0.015, 0.28, lum);
-    var shadow = vec3<f32>(0.94, 0.97, 1.07);
+    var shadow = select(vec3<f32>(0.94, 0.97, 1.07), vec3<f32>(1.04, 0.98, 0.93), frame.dimension == -1);
     var light = vec3<f32>(1.03, 1.00, 0.95);
     var chroma = 1.05;
     var contrast = 0.07;

@@ -10,7 +10,7 @@ override taa: bool = true;
 
 const ZP_EDGE_MIN: f32 = 0.012;   // catch pre-grade distant block and foliage edges
 const ZP_EDGE_REL: f32 = 0.06;    // ... above this fraction of the local maximum
-const ZP_SUBPIX: f32 = 0.48;      // isolated 1-px feature stabilization
+const ZP_SUBPIX: f32 = 0.62;      // isolated 1-px feature stabilization
 const ZP_SEARCH: i32 = 10;        // smooth variable-stride steps along the edge (up to 14 px)
 const ZP_STRIDES: array<f32, 10> = array<f32, 10>(1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0, 2.0);
 
@@ -42,10 +42,10 @@ fn zp_dist_aa_weight(uv: vec2<f32>, depth: f32, avg_lp: f32) -> f32 {
     }
     if (depth > 0.0) {
         let d = length(view_position(uv, depth));
-        return smoothstep(14.0, 38.0, d);
+        return smoothstep(16.0, 38.0, d);
     }
     // Keep dark night stars crisp while catching daytime canopy sky speckles.
-    return smoothstep(0.06, 0.28, avg_lp);
+    return smoothstep(0.06, 0.28, avg_lp) * 0.55;
 }
 
 fn post(input: PostInput) -> vec4<f32> {
@@ -90,7 +90,7 @@ fn post(input: PostInput) -> vec4<f32> {
     let sub_base = smoothstep(0.0, 1.0, clamp(abs(avg - lm) / range, 0.0, 1.0));
     let sub_smooth = select(sub_base * sub_base * select(0.28, 0.20, taa), 0.0, input.depth <= 0.0);
     let ridge_w = clamp(ridge_ratio * ZP_SUBPIX, 0.0, ZP_SUBPIX) * dist_w;
-    var subpix = clamp(max(sub_smooth, ridge_w), 0.0, 0.50);
+    var subpix = clamp(max(sub_smooth, ridge_w), 0.0, 0.66);
     if (frame.dimension == 1) {
         // The End: weaker isolated-pixel blend so fine starfield and warp-rift detail stay sharp (own pick).
         subpix = sub_base * sub_base * 0.22;
@@ -134,7 +134,7 @@ fn post(input: PostInput) -> vec4<f32> {
     let along_cont = 1.0 - smoothstep(0.28, 0.62, along_var / max(perp_span, 1e-4));
     let sym_ridge = ridge_sym * along_cont;
     if (frame.dimension != 1) {
-        subpix = clamp(max(sub_smooth, ridge_w + 0.08 * sym_ridge * dist_w), 0.0, 0.50);
+        subpix = clamp(max(sub_smooth, ridge_w + 0.08 * sym_ridge * dist_w), 0.0, 0.66);
     }
 
     let neg_steeper = g_neg >= g_pos;
@@ -201,7 +201,7 @@ fn post(input: PostInput) -> vec4<f32> {
         let c_step = max(textureSampleLevel(previous, linear_sampler, uv + step_vec, 0.0).rgb, vec3<f32>(0.0));
         edge_rgb = mix(edge_rgb, zp_hdr_mix(c, c_step, edge_offset), hdr_w);
     }
-    let perp_w = clamp(sym_ridge * ridge_w * 0.55, 0.0, 0.50);
+    let perp_w = clamp(max(sym_ridge, ridge_ratio * smoothstep(0.10, 0.34, range) * 0.85) * dist_w * 0.68, 0.0, 0.68);
     if (perp_w > 0.001) {
         let c_perp = zp_hdr_mix(select(sw.rgb, sn.rgb, horizontal), select(se.rgb, ss.rgb, horizontal), 0.5);
         edge_rgb = zp_hdr_mix(edge_rgb, c_perp, perp_w);

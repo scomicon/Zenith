@@ -297,7 +297,99 @@ fn zp_air_shafts(ray_dir: vec3<f32>, ray_len: f32, shadow_len: f32, surface: f32
     return raw / (1.0 + zn_luma(raw) * 0.18);
 }
 
+// Nether volumetric heat haze, biome ash mist, and subtle floating embers/spores (960x540).
+fn zp_nether_volumetric(input: PostInput) -> vec4<f32> {
+    if ((volumetric_light <= 0.0 && atmospheric_fog <= 0.001) || frame.eye_in != 0u || frame.blindness > 0.0 || frame.darkness > 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let strength = clamp(max(volumetric_light * 0.85, atmospheric_fog * 1.4), 0.0, 1.5);
+    let uv = input.uv;
+    let d = depth_at(uv);
+
+    var ray_dir: vec3<f32>;
+    var ray_len = 120.0;
+    if (d > 0.0) {
+        let p = view_position(uv, d);
+        let plen = length(p);
+        ray_len = min(plen, 120.0);
+        ray_dir = p / max(plen, 1e-3);
+    } else {
+        ray_dir = zp_sky_ray(uv);
+        ray_len = 120.0;
+    }
+    if (ray_len < 3.0) {
+        return vec4<f32>(0.0);
+    }
+
+    let jitter = zn_ign(input.pixel, 0u);
+    let base_fog = max(frame.fog_color, vec3<f32>(0.045, 0.014, 0.007));
+    let is_warped = frame.fog_color.b > frame.fog_color.r * 1.4;
+    let is_cool = smoothstep(1.15, 1.85, frame.fog_color.b / max(frame.fog_color.r, 0.01));
+    let ember_col = select(
+        vec3<f32>(1.0, 0.42, 0.08),
+        vec3<f32>(0.18, 0.88, 0.78),
+        is_warped,
+    );
+    let drift = vec3<f32>(frame.time * 0.24, -frame.time * 0.42, -frame.time * 0.18);
+    let heat_dir_w = smoothstep(0.08, -0.42, ray_dir.y);
+    let sky_heat_scale = select(0.45, 1.0, d > 0.0);
+    let heat_tint = mix(vec3<f32>(0.18, 0.048, 0.010), base_fog * 1.25, is_cool * 0.72);
+
+    var raw = vec3<f32>(0.0);
+    for (var i = 0; i < 6; i = i + 1) {
+        let u0 = f32(i) / 6.0;
+        let u1 = f32(i + 1) / 6.0;
+        let u = mix(u0, u1, jitter);
+        let t0 = 3.0 + (ray_len - 3.0) * (u0 * u0);
+        let t1 = 3.0 + (ray_len - 3.0) * (u1 * u1);
+        let dt = t1 - t0;
+        let t = 3.0 + (ray_len - 3.0) * (u * u);
+        let world = frame.camera_position + ray_dir * t;
+
+        let smoke_n = zp_fog_noise(world * vec3<f32>(0.024, 0.036, 0.024) + drift * 0.12);
+        let smoke_density = (0.0029 * mix(0.84, 1.16, smoke_n)) * strength;
+        let smoke_scatter = base_fog * (smoke_density * dt * 1.65);
+
+        let lava_height_w = exp(-max(world.y - 31.0, 0.0) / 18.0);
+        let heat_w = mix(lava_height_w, max(lava_height_w, 0.65), heat_dir_w) * sky_heat_scale;
+        let heat_n = zp_fog_noise(world * vec3<f32>(0.042, 0.056, 0.042) + vec3<f32>(0.0, -frame.time * 0.28, 0.0));
+        let heat_glow = heat_tint * (heat_w * (0.84 + 0.32 * heat_n) * 0.0026 * strength * dt);
+
+        var ember = vec3<f32>(0.0);
+        if (t > 4.0 && t < 44.0) {
+            let mote_pos = world * 0.58 + vec3<f32>(
+                sin(frame.time * 0.4 + world.y * 0.2) * 0.28,
+                -frame.time * 0.55,
+                cos(frame.time * 0.35 + world.x * 0.2) * 0.28,
+            );
+            let cell = floor(mote_pos);
+            let seed = zp_fog_hash(cell);
+            if (seed > 0.97) {
+                let center = vec3<f32>(
+                    0.22 + 0.56 * fract(seed * 17.3),
+                    0.22 + 0.56 * fract(seed * 41.7),
+                    0.22 + 0.56 * fract(seed * 73.1),
+                );
+                let dist_to_mote = length(fract(mote_pos) - center);
+                let mote_fade = smoothstep(4.0, 10.0, t) * (1.0 - smoothstep(32.0, 44.0, t));
+                let glow = smoothstep(0.18, 0.0, dist_to_mote) * mote_fade;
+                let pulse = 0.72 + 0.28 * sin(frame.time * 2.2 + seed * 120.0);
+                ember = ember_col * (glow * pulse * 0.28 * clamp(strength, 0.25, 1.25) * min(dt * 0.18, 1.0));
+            }
+        }
+
+        let atten = exp(-t * 0.0045);
+        raw = raw + (smoke_scatter + heat_glow + ember) * atten;
+    }
+
+    let col = raw / (1.0 + zn_luma(raw) * 0.45);
+    return vec4<f32>(max(col, vec3<f32>(0.0)), 0.0);
+}
+
 fn post(input: PostInput) -> vec4<f32> {
+    if (frame.dimension == -1) {
+        return zp_nether_volumetric(input);
+    }
     // Overworld sunlight/moonlight shafts have no meaning in the End or Nether.
     // Their synthetic celestial directions otherwise wash both sky and terrain grey.
     if (volumetric_light <= 0.0 || frame.has_shadow == 0u || frame.dimension != 0) {

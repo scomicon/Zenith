@@ -30,11 +30,11 @@ fn mat_sky_ambient_color(N: vec3<f32>, sky_light: f32) -> vec3<f32> {
     let sky_acc = pow(clamp(sky_light, 0.0, 1.0), 1.35);
 
     if frame.dimension == -1 {
-        // Nether: volcanic hemisphere with warm molten lava underglow below and biome-tinted ceiling above.
+        // Nether: sculpted 3-axis cavern relief with stronger molten lava underglow below and biome-tinted ceiling above.
         let fog_tint = max(frame.fog_color, vec3<f32>(0.08, 0.03, 0.02));
-        let ceiling_fill = fog_tint * 0.78 + vec3<f32>(0.035, 0.022, 0.028);
-        let lava_underglow = mix(vec3<f32>(0.24, 0.075, 0.022), fog_tint * 1.15, 0.25) * 1.45;
-        let side_relief = 0.86 + 0.18 * abs(N.x) + 0.10 * max(N.z, 0.0);
+        let ceiling_fill = fog_tint * 0.62 + vec3<f32>(0.022, 0.016, 0.026);
+        let lava_underglow = mix(vec3<f32>(0.34, 0.095, 0.022), fog_tint * vec3<f32>(1.15, 0.75, 0.45), 0.18) * 1.65;
+        let side_relief = 0.78 + 0.28 * max(N.x, 0.0) + 0.12 * max(-N.x, 0.0) + 0.22 * max(N.z, 0.0) + 0.08 * max(-N.z, 0.0);
         let hemi_nether = mix(lava_underglow, ceiling_fill, smoothstep(-0.35, 0.65, N.y)) * side_relief;
         return hemi_nether * ambient_strength;
     }
@@ -348,7 +348,7 @@ fn mat_compress_dynamic_light(raw: vec3<f32>) -> vec3<f32> {
 // Resolve pure [[lights]] colour: Horizon stores squared distance falloff in bl.a,
 // so keep bl.rgb intact down to bl.a = 0.025 rather than fading back toward orange torchlight.
 fn mat_resolve_block_light_tint(bl: vec4<f32>) -> vec3<f32> {
-    let default_torch = vec3<f32>(1.0, 0.56, 0.20);
+    let default_torch = select(vec3<f32>(1.0, 0.56, 0.20), vec3<f32>(1.15, 0.42, 0.11), frame.dimension == -1);
     let bl_peak = max(bl.r, max(bl.g, bl.b));
     let bl_norm = select(bl.rgb, bl.rgb * (0.92 / max(bl_peak, 1e-4)), bl_peak < 0.92 && bl_peak > 1e-4);
     let has_bl_color = smoothstep(0.003, 0.025, bl.a);
@@ -390,56 +390,59 @@ fn mat_shade_opaque_or_cutout(
 ) -> vec3<f32> {
     let V = mat_safe_normalize(-input.position);
     let geom_n = mat_safe_normalize(input.normal);
-    let L = mat_safe_normalize(frame.light_direction);
 
-    // 1. Direct sunlight / moonlight with rotated PCF & colored translucent shadows
+    // 1. Direct sunlight / moonlight with rotated PCF & colored translucent shadows (Overworld only)
     // Cross-quad plants carry synthetic upward normals and cutout edges; bias along light_dir and skip
     // horizontal receiver-plane slope estimation so thin grass blades never self-shadow into black pixels.
     let is_plant = (input.tags & TAG_PLANTS) != 0u || input.material == MAT_ID_PLANTS || input.material == MAT_ID_VINES_KELP;
     let is_leaves = (input.tags & TAG_FOLIAGE) != 0u || input.material == MAT_ID_LEAVES;
-    let shadow_pos = select(input.position, input.position + L * 0.28 + vec3<f32>(0.0, 0.14, 0.0), is_plant);
-    let shadow_norm = select(geom_n, L, is_plant);
-    let shadow = mat_engine_shadows(mat_sample_shadows(
-        shadow_pos,
-        shadow_norm,
-        L,
-        input.light.y,
-        input.screen,
-        input.translucent || is_plant || is_leaves,
-    ), input.position, geom_n, L, input.light.y);
-    let sun_rad = mat_sun_moon_radiance();
-    var color = mat_eval_brdf_direct(surf.normal, V, L, surf, sun_rad) * (shadow.sun_visibility * surf.relief_shadow);
-    if foliage_sss && surf.subsurface > 0.01 && zn_luma(sun_rad) > 1e-4 {
-        let geom_n_sss = mat_safe_normalize(input.normal);
-        let sss_vis = mat_foliage_backlit_visibility(input.position, geom_n_sss, L, input.light.y, shadow.sun_visibility);
-        color += mat_eval_foliage_sss(surf, V, L, sun_rad, sss_vis * mix(0.75, 1.0, surf.relief_shadow));
-    }
-    let is_leafy = is_plant || (input.tags & TAG_FOLIAGE) != 0u || input.material == MAT_ID_LEAVES;
-    if body_sss && !is_leafy && surf.subsurface > 0.01 && zn_luma(sun_rad) > 1e-4 {
-        color += mat_eval_body_sss(surf, V, L, sun_rad, shadow.sun_visibility * surf.relief_shadow);
-    }
     let custom_finish = procedural_pbr && pbr_specular
         && (input.tags & (TAG_COPPER_FINISH | TAG_SOLID_SCATTER | TAG_AMETHYST)) != 0u && !surf.has_labpbr;
     let allow_scatter = custom_finish && (input.tags & (TAG_SOLID_SCATTER | TAG_AMETHYST)) != 0u;
-    if allow_scatter && frame.dimension == 0 {
-        // For opaque ice, the engine's front-face shadow term is zero under
-        // backlighting. A small skylight-weighted term approximates light
-        // entering from the other face while keeping enclosed rooms dark.
-        let open_sky = smoothstep(0.74, 1.0, input.light.y);
-        let back_fill = select(0.0, open_sky * 0.27,
-            !input.translucent && (input.tags & TAG_SOLID_SCATTER) != 0u && dot(geom_n, L) < 0.0);
-        let incoming = sun_rad * max(shadow.sun_visibility, vec3<f32>(back_fill));
-        color += mat_finish_scattered_light(input, surf.albedo, surf.normal, V, L, incoming);
+    var color = vec3<f32>(0.0);
+    if frame.dimension == 0 {
+        let L = mat_safe_normalize(frame.light_direction);
+        let shadow_pos = select(input.position, input.position + L * 0.28 + vec3<f32>(0.0, 0.14, 0.0), is_plant);
+        let shadow_norm = select(geom_n, L, is_plant);
+        let shadow = mat_engine_shadows(mat_sample_shadows(
+            shadow_pos,
+            shadow_norm,
+            L,
+            input.light.y,
+            input.screen,
+            input.translucent || is_plant || is_leaves,
+        ), input.position, geom_n, L, input.light.y);
+        let sun_rad = mat_sun_moon_radiance();
+        color = mat_eval_brdf_direct(surf.normal, V, L, surf, sun_rad) * (shadow.sun_visibility * surf.relief_shadow);
+        if foliage_sss && surf.subsurface > 0.01 && zn_luma(sun_rad) > 1e-4 {
+            let geom_n_sss = mat_safe_normalize(input.normal);
+            let sss_vis = mat_foliage_backlit_visibility(input.position, geom_n_sss, L, input.light.y, shadow.sun_visibility);
+            color += mat_eval_foliage_sss(surf, V, L, sun_rad, sss_vis * mix(0.75, 1.0, surf.relief_shadow));
+        }
+        let is_leafy = is_plant || is_leaves;
+        if body_sss && !is_leafy && surf.subsurface > 0.01 && zn_luma(sun_rad) > 1e-4 {
+            color += mat_eval_body_sss(surf, V, L, sun_rad, shadow.sun_visibility * surf.relief_shadow);
+        }
+        if allow_scatter {
+            // For opaque ice, the engine's front-face shadow term is zero under
+            // backlighting. A small skylight-weighted term approximates light
+            // entering from the other face while keeping enclosed rooms dark.
+            let open_sky = smoothstep(0.74, 1.0, input.light.y);
+            let back_fill = select(0.0, open_sky * 0.27,
+                !input.translucent && (input.tags & TAG_SOLID_SCATTER) != 0u && dot(geom_n, L) < 0.0);
+            let incoming = sun_rad * max(shadow.sun_visibility, vec3<f32>(back_fill));
+            color += mat_finish_scattered_light(input, surf.albedo, surf.normal, V, L, incoming);
+        }
+
+        // Optional micro-facet glint on sunlit snow and sand
+        let is_snow_sand = (input.tags & TAG_SNOW_SAND) != 0u || input.material == MAT_ID_SNOW_SAND;
+        if is_snow_sand && zn_luma(shadow.sun_visibility) > 0.05 {
+            let glint = mat_snow_sand_glint(input.position + frame.camera_position, surf.normal, V, L);
+            color = color + sun_rad * shadow.sun_visibility * glint;
+        }
     }
     if frame.dimension == 1 && end_rift {
         color = color + mat_end_rift_portal_light(input.position, surf.normal, V, surf, input.light.y);
-    }
-
-    // Optional micro-facet glint on sunlit snow and sand
-    let is_snow_sand = (input.tags & TAG_SNOW_SAND) != 0u || input.material == MAT_ID_SNOW_SAND;
-    if is_snow_sand && zn_luma(shadow.sun_visibility) > 0.05 {
-        let glint = mat_snow_sand_glint(input.position + frame.camera_position, surf.normal, V, L);
-        color = color + sun_rad * shadow.sun_visibility * glint;
     }
 
     // 2. Hemisphere sky ambient + vanilla vertex AO (baked in input.shaded_tint) + LabPBR/procedural micro-AO
@@ -447,6 +450,13 @@ fn mat_shade_opaque_or_cutout(
     let ambient = mat_sky_ambient_color(surf.normal, amb_sky);
     let diff_amb = surf.albedo * (1.0 - surf.metallic * 0.75) * ambient * surf.ao;
     color = color + diff_amb;
+    if frame.dimension == -1 {
+        let world_y = input.position.y + frame.camera_position.y;
+        let sea_prox = 1.0 - smoothstep(31.0, 75.0, world_y);
+        let under_face = smoothstep(0.45, -0.55, surf.normal.y);
+        let sea_bounce = sea_prox * under_face * (0.25 + 0.75 * clamp(input.light.x, 0.0, 1.0));
+        color += surf.albedo * (1.0 - surf.metallic * 0.75) * vec3<f32>(0.36, 0.095, 0.022) * sea_bounce * surf.ao * ambient_strength;
+    }
 
     // 3. Environment specular reflection (smooth metals, polished stone, rain puddles)
     color = color + mat_eval_environment_specular(surf.normal, V, surf, input.light.y) * surf.ao;
@@ -454,7 +464,9 @@ fn mat_shade_opaque_or_cutout(
     // 4. Colored block light from [[lights]] + warm micro-flicker + dynamic [[particle_lights]] + directional GGX specular
     let bl = block_light_color(input.position);
     let block_tint = mat_resolve_block_light_tint(bl);
-    let bl_curve = pow(clamp(input.light.x, 0.0, 1.0), 2.30) * block_light_strength;
+    let bl_exp = select(2.30, 1.80, frame.dimension == -1);
+    let bl_boost = select(1.0, 1.42, frame.dimension == -1);
+    let bl_curve = pow(clamp(input.light.x, 0.0, 1.0), bl_exp) * block_light_strength * bl_boost;
     let flat_wrap = 0.50 + 0.50 * max(surf.normal.y, 0.0);
     let world_p = input.position + frame.camera_position;
     let is_warm_lamp = smoothstep(1.25, 1.65, block_tint.r / max(block_tint.b, 0.05));
@@ -465,7 +477,7 @@ fn mat_shade_opaque_or_cutout(
     let dyn_light = mat_compress_dynamic_light(input.colored_light);
     let local_rad = bl_rad * 1.10 + dyn_light * 0.75;
     let interior = select(0.0, mat_interior_lamp_weight(input.light.y, length(input.position)),
-        frame.dimension == 0 && frame.eye_in == 0u && !input.translucent && input.light.x > 0.07);
+        (frame.dimension == 0 || frame.dimension == -1) && frame.eye_in == 0u && !input.translucent && input.light.x > 0.07);
     let specular_local = pbr_specular && surf.smoothness > 0.20 && zn_luma(local_rad) > 0.004;
     var light = vec4<f32>(geom_n, 0.0);
     if (interior > 0.001 && bl.a > 0.003) || specular_local {

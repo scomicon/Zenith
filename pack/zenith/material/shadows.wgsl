@@ -105,11 +105,14 @@ fn mat_sample_shadows(
     let cam_dist = length(cam_pos);
     let texel_world = max(frame.shadow_center_texel, 0.01);
     let k = frame.shadow_distortion;
-    let distort_u = 1.0 + (clip_dist * k) / max(1.0 - k, 0.14);
-    let distort_scale = min(distort_u * distort_u, 3.6);
+    let inv_one_minus_k = 1.0 / max(1.0 - k, 0.05);
+    let distort_u = 1.0 + clip_dist * k * inv_one_minus_k;
+    let far_bias_t = smoothstep(18.0, 56.0, cam_dist);
+    let distort_cap = mix(3.6, 14.0, far_bias_t);
+    let distort_scale = min(distort_u * distort_u, distort_cap);
     let slope_factor = clamp(1.0 - ndotl, 0.08, 1.0);
-    let normal_bias = texel_world * distort_scale * (0.38 + 1.05 * slope_factor);
-    let light_bias = texel_world * distort_scale * 0.25;
+    let normal_bias = texel_world * distort_scale * (0.40 + 1.15 * slope_factor);
+    let light_bias = texel_world * distort_scale * mix(0.25, 0.42, far_bias_t);
     let biased_pos = cam_pos + geom_normal * normal_bias + light_dir * light_bias;
 
     let sp = shadow_position(biased_pos);
@@ -138,7 +141,9 @@ fn mat_sample_shadows(
     let inv_d = 1.0 / max(1.0 - r_s * k, 0.05);
 
     let res = max(frame.shadow_resolution, 256.0);
-    let rot_angle = zn_ign(screen_uv * frame.resolution, 0u) * 6.2831853;
+    let screen_rot = zn_ign(screen_uv * frame.resolution, 0u) * 6.2831853;
+    let far_rot_w = smoothstep(12.0, 26.0, cam_dist);
+    let rot_angle = mix(screen_rot, 0.42, far_rot_w);
 
     // Determine blocker search & PCF tap counts from quality override.
     var search_taps: i32 = 4;
@@ -157,7 +162,7 @@ fn mat_sample_shadows(
         tap_count = 4;
     }
 
-    let dist_soft = mix(0.82, 1.25, smoothstep(24.0, 72.0, cam_dist));
+    let dist_soft = mix(0.82, 1.95, smoothstep(22.0, 84.0, cam_dist));
     let base_radius = (shadow_softness * dist_soft * (1.0 + 0.35 * slope_factor)) / res;
     var filter_radius = base_radius;
     let pcss_fade = 1.0 - smoothstep(24.0, 48.0, cam_dist);

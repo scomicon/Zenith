@@ -132,6 +132,9 @@ fn zp_cas_sharpen(input: PostInput, center: vec3<f32>) -> vec3<f32> {
         return center;
     }
     let dist = length(view_position(input.uv, input.depth));
+    if dist >= 26.0 {
+        return center;
+    }
     let dims = vec2<i32>(textureDimensions(previous));
     let step_uv = max(1.0 / max(vec2<f32>(dims), vec2<f32>(1.0)), 1.0 / max(frame.resolution, vec2<f32>(1.0)));
     let uv_n = clamp(input.uv - vec2<f32>(0.0, step_uv.y), vec2<f32>(0.0), vec2<f32>(1.0));
@@ -150,16 +153,16 @@ fn zp_cas_sharpen(input: PostInput, center: vec3<f32>) -> vec3<f32> {
     let dz_w = abs(length(view_position(uv_w, dw)) - dist);
     let dz_e = abs(length(view_position(uv_e, de)) - dist);
     let max_dz = max(max(dz_n, dz_s), max(dz_w, dz_e));
-    let edge_guard = 1.0 - smoothstep(0.25 + 0.015 * dist, 0.65 + 0.035 * dist, max_dz);
-    let strength = mix(0.32, 0.18, smoothstep(18.0, 96.0, dist)) * edge_guard;
+    let dist_fade = 1.0 - smoothstep(12.0, 26.0, dist);
+    let edge_guard = 1.0 - smoothstep(0.18 + 0.010 * dist, 0.48 + 0.025 * dist, max_dz);
+    let strength = 0.28 * dist_fade * edge_guard;
     if strength <= 0.005 {
         return center;
     }
-    let cell = clamp(vec2<i32>(input.pixel), vec2<i32>(0), dims - 1);
-    let n = max(textureLoad(previous, max(cell - vec2<i32>(0, 1), vec2<i32>(0)), 0).rgb, vec3<f32>(0.0));
-    let s = max(textureLoad(previous, min(cell + vec2<i32>(0, 1), dims - 1), 0).rgb, vec3<f32>(0.0));
-    let w = max(textureLoad(previous, max(cell - vec2<i32>(1, 0), vec2<i32>(0)), 0).rgb, vec3<f32>(0.0));
-    let e = max(textureLoad(previous, min(cell + vec2<i32>(1, 0), dims - 1), 0).rgb, vec3<f32>(0.0));
+    let n = max(textureSampleLevel(previous, linear_sampler, uv_n, 0.0).rgb, vec3<f32>(0.0));
+    let s = max(textureSampleLevel(previous, linear_sampler, uv_s, 0.0).rgb, vec3<f32>(0.0));
+    let w = max(textureSampleLevel(previous, linear_sampler, uv_w, 0.0).rgb, vec3<f32>(0.0));
+    let e = max(textureSampleLevel(previous, linear_sampler, uv_e, 0.0).rgb, vec3<f32>(0.0));
 
     // Perceptual HDR domain prevents bright edge overshoot or ringing.
     let rc = center / (1.0 + min(zn_luma(center), 1.0e4));
@@ -178,7 +181,21 @@ fn zp_cas_sharpen(input: PostInput, center: vec3<f32>) -> vec3<f32> {
 }
 
 fn post(input: PostInput) -> vec4<f32> {
+    let dims_f = vec2<f32>(textureDimensions(previous));
+    let win_size = vec2<f32>(
+        select(dims_f.x, input.pixel.x / input.uv.x, input.uv.x > 1e-4 && input.pixel.x > 0.0),
+        select(dims_f.y, input.pixel.y / input.uv.y, input.uv.y > 1e-4 && input.pixel.y > 0.0),
+    );
+    let ss_ratio = dims_f / max(win_size, vec2<f32>(1.0));
     var colour = max(input.color.rgb, vec3<f32>(0.0));
+    if max(ss_ratio.x, ss_ratio.y) > 1.08 {
+        let q = vec2<f32>(0.25) / max(win_size, vec2<f32>(1.0));
+        let t00 = max(textureSampleLevel(previous, linear_sampler, clamp(input.uv + vec2<f32>(-q.x, -q.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0));
+        let t10 = max(textureSampleLevel(previous, linear_sampler, clamp(input.uv + vec2<f32>( q.x, -q.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0));
+        let t01 = max(textureSampleLevel(previous, linear_sampler, clamp(input.uv + vec2<f32>(-q.x,  q.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0));
+        let t11 = max(textureSampleLevel(previous, linear_sampler, clamp(input.uv + vec2<f32>( q.x,  q.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, vec3<f32>(0.0));
+        colour = (t00 + t10 + t01 + t11) * 0.25;
+    }
     colour = zp_cas_sharpen(input, colour);
     colour = zp_optics_blur(input, colour);
 

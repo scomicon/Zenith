@@ -210,36 +210,17 @@ fn zp_atmospheric_fog(P: vec3<f32>, dist: f32, colour_in: vec3<f32>, climate: ve
     let vf = select(0.0, clamp(vanilla_fog(P), 0.0, 1.0), surface);
     let edge_guard = 1.0 - smoothstep(0.15, 0.85, vf);
     let ray_dir = P / max(dist, 1e-3);
-    let drift_xz = zn_water_mist_drift(frame.time) * 0.45;
 
     if (frame.dimension == -1) {
         if (edge_guard <= 0.001) {
             return colour;
         }
-        var n_t = array<f32, 2>(28.0, 64.0);
-        var n_w = array<f32, 2>(smoothstep(16.0, 38.0, dist), smoothstep(38.0, 80.0, dist));
-        var ash_sum = 0.0;
-        var ash_w = 0.0;
-        for (var k = 0; k < 2; k = k + 1) {
-            let bw = n_w[k];
-            if bw <= 0.001 { continue; }
-            let wp = ray_dir * n_t[k] + frame.camera_position;
-            let q = vec3<f32>(wp.x * 0.036 + drift_xz.x, wp.y * 0.048 - frame.time * 0.028, wp.z * 0.036 + drift_xz.y);
-            let w = zp_vnoise3(q * 0.85);
-            let v = zp_fbm3(q + vec3<f32>(w - 0.5, (w - 0.5) * 0.45, 0.5 - w) * 1.25);
-            ash_sum = ash_sum + v * bw;
-            ash_w = ash_w + bw;
-        }
-        let ash_raw = select(0.5, ash_sum / max(ash_w, 1e-4), ash_w > 0.001);
-        let ash_wisp = mix(0.5, smoothstep(0.24, 0.78, ash_raw), clamp(ash_w, 0.0, 1.0));
         let fog_scale = clamp(0.45 + atmospheric_fog * 0.55, 0.0, 1.25) * smoothstep(0.0, 0.04, atmospheric_fog);
-        let depth_mist = (1.0 - exp(-max(dist - 4.0, 0.0) * 0.022 * fog_scale)) * 0.26;
-        let ash_mist = (1.0 - exp(-max(dist - 16.0, 0.0) * 0.008 * atmospheric_fog)) * 0.18;
-        let n_fog = clamp((depth_mist + ash_mist) * edge_guard * mix(0.78, 1.26, ash_wisp), 0.0, 0.38);
-        let n_base = (max(frame.fog_color, vec3<f32>(0.035, 0.012, 0.005)) + vec3<f32>(0.024, 0.008, 0.002))
-            * (1.0 + smoothstep(0.1, -0.3, ray_dir.y) * 0.35);
-        let n_col = n_base * mix(0.88, 1.14, ash_wisp);
-        return mix(colour, n_col, n_fog);
+        let depth_mist = (1.0 - exp(-max(dist - 8.0, 0.0) * 0.014 * fog_scale)) * 0.24;
+        let n_fog = clamp(depth_mist * edge_guard, 0.0, 0.26);
+        let n_base = max(frame.fog_color * 1.15, vec3<f32>(0.042, 0.014, 0.007))
+            * (1.0 + smoothstep(0.15, -0.35, ray_dir.y) * 0.42);
+        return mix(colour, n_base, n_fog);
     }
 
     let world_y1 = frame.camera_position.y + P.y;
@@ -580,7 +561,7 @@ fn post(input: PostInput) -> vec4<f32> {
         colour = zp_atmospheric_fog(P, dist, colour, climate, true);
     }
 
-    if (volumetric_light > 0.0) {
+    if ((volumetric_light > 0.0 || (frame.dimension == -1 && atmospheric_fog > 0.001)) && frame.dimension != 1) {
         colour = colour + zp_light_filtered(input.uv, input.depth);
     }
     if atmospheric_fog > 0.001 && frame.dimension == 0 && frame.eye_in == 0u

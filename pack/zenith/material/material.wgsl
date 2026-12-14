@@ -13,12 +13,16 @@ fn material(input: MaterialInput) -> Surface {
 
     let base_albedo = input.albedo.rgb * input.shaded_tint.rgb;
 
-    // 2. Lava surface (fluid == 2 or lava material ID): molten core + darker cooling crust
+    // 2. Lava surface (fluid == 2 or lava material ID): cooled crust separation + incandescent molten veins
     if input.fluid == 2u || input.material == MAT_ID_LAVA {
         let lava_lum = zn_luma(input.albedo.rgb);
-        let heat = smoothstep(0.08, 0.72, lava_lum);
-        let glow_tint = mix(vec3<f32>(0.85, 0.22, 0.04), vec3<f32>(1.35, 0.72, 0.22), heat);
-        let lava_color = base_albedo * (0.45 + glow_tint * (1.2 + 1.15 * heat) * emissive_strength);
+        let crust = smoothstep(0.06, 0.28, lava_lum);
+        let core = smoothstep(0.42, 0.78, lava_lum);
+        let wp_lava = input.position + frame.camera_position;
+        let pulse = 0.92 + 0.08 * sin(frame.time * 1.15 + wp_lava.x * 0.45 + wp_lava.z * 0.38 + wp_lava.y * 0.31);
+        var glow_tint = mix(vec3<f32>(0.42, 0.12, 0.03), vec3<f32>(1.28, 0.44, 0.08), crust);
+        glow_tint = mix(glow_tint, vec3<f32>(2.15, 1.15, 0.36), core);
+        let lava_color = base_albedo * (0.28 + glow_tint * pulse * emissive_strength);
         if !input.translucent {
             set_surface(mat_safe_normalize(input.normal), 0.15, 1.0);
         }

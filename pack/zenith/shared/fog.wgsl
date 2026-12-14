@@ -72,6 +72,15 @@ fn zn_fog_surface(colour: vec4<f32>, position: vec3<f32>) -> vec4<f32> {
         let render_fog = clamp((render_dist - frame.fog_render.x) / render_span, 0.0, 1.0);
         let end_haze = smoothstep(115.0, max(frame.fog_render.y * 1.10, 320.0), length(position)) * 0.34;
         fog = max(end_haze, render_fog);
+    } else if (frame.dimension == -1 && frame.eye_in == 0u && frame.blindness <= 0.0 && frame.darkness <= 0.0) {
+        // Bypass vanilla's opaque (10, 96) Nether fog wall so large caverns, basalt cliffs,
+        // crimson/warped forests, and fortresses remain visible at distance with graceful depth separation.
+        let render_dist = max(length(position.xz), abs(position.y) * 0.85);
+        let render_span = max(frame.fog_render.y - frame.fog_render.x, 1e-4);
+        let render_fog = clamp((render_dist - frame.fog_render.x) / render_span, 0.0, 1.0);
+        let dist = length(position);
+        let nether_haze = smoothstep(26.0, max(frame.fog_render.y * 0.92, 160.0), dist) * 0.56;
+        fog = max(nether_haze, render_fog);
     }
     // Match Horizon's documented gamma-domain fog, including alpha preservation.
     // Calibrate Overworld clear-air horizon fog to match sky/sky.wgsl (taming vanilla's
@@ -82,6 +91,10 @@ fn zn_fog_surface(colour: vec4<f32>, position: vec3<f32>) -> vec4<f32> {
     } else if (frame.eye_in == 1u) {
         let uw_active = frame.dimension == 0 && frame.blindness <= 0.0 && frame.darkness <= 0.0 && frame.night_vision <= 0.001;
         fog_rgb = zn_underwater_fog_color(fog_rgb, frame.sun_direction.y, max(frame.eye_light_smooth.y, frame.eye_light.y), uw_active);
+    } else if (frame.dimension == -1 && frame.eye_in == 0u && frame.blindness <= 0.0 && frame.darkness <= 0.0) {
+        let f_lum = dot(fog_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        fog_rgb = max(fog_rgb * 1.15, vec3<f32>(0.032, 0.011, 0.006))
+            + vec3<f32>(0.016, 0.005, 0.002) * (1.0 - smoothstep(0.04, 0.14, f_lum));
     }
     let gamma_colour = pow(max(colour.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
     let gamma_fog = pow(fog_rgb, vec3<f32>(1.0 / 2.2));

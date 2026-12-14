@@ -289,15 +289,67 @@ fn zn_sky_end(d: vec3<f32>, fog_color: vec3<f32>, res_y: f32) -> vec3<f32> {
     return max(color, vec3<f32>(0.0));
 }
 
+// 3D PCG lattice hash (Jarzynski & Olano 2020) and quintic value noise (Perlin 2002)
+// for seam-free spherical smoke projection in The Nether.
+fn zn_i_lattice3(cell: vec3<i32>) -> f32 {
+    let p = bitcast<vec3<u32>>(cell);
+    var v = p * 1664525u + vec3<u32>(1013904223u);
+    v.x = v.x + v.y * v.z;
+    v.y = v.y + v.z * v.x;
+    v.z = v.z + v.x * v.y;
+    v = v ^ (v >> vec3<u32>(16u));
+    v.x = v.x + v.y * v.z;
+    v.y = v.y + v.z * v.x;
+    v.z = v.z + v.x * v.y;
+    return zn_i_unit(v.x ^ v.y ^ v.z);
+}
+
+fn zn_i_noise3(p: vec3<f32>) -> f32 {
+    let base = floor(p);
+    let f = p - base;
+    let c = vec3<i32>(base);
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let n00 = mix(zn_i_lattice3(c + vec3<i32>(0, 0, 0)), zn_i_lattice3(c + vec3<i32>(1, 0, 0)), u.x);
+    let n10 = mix(zn_i_lattice3(c + vec3<i32>(0, 1, 0)), zn_i_lattice3(c + vec3<i32>(1, 1, 0)), u.x);
+    let n01 = mix(zn_i_lattice3(c + vec3<i32>(0, 0, 1)), zn_i_lattice3(c + vec3<i32>(1, 0, 1)), u.x);
+    let n11 = mix(zn_i_lattice3(c + vec3<i32>(0, 1, 1)), zn_i_lattice3(c + vec3<i32>(1, 1, 1)), u.x);
+    return mix(mix(n00, n10, u.y), mix(n01, n11, u.y), u.z);
+}
+
+fn zn_i_fbm3(p: vec3<f32>) -> f32 {
+    var q = p;
+    var sum = 0.0;
+    var amp = 0.5;
+    for (var i = 0; i < 3; i = i + 1) {
+        sum = sum + amp * zn_i_noise3(q);
+        q = q * 2.04 + vec3<f32>(11.7, -7.3, 5.9);
+        amp = amp * 0.5;
+    }
+    return sum / 0.875;
+}
+
 // Custom volcanic ash & magma-underglow sky for The Nether, anchored to biome fog_color.
+// Uses seamless 3D spherical coordinates so horizon vistas never stretch or show azimuthal seams.
 fn zn_sky_nether(d: vec3<f32>, engine_col: vec3<f32>, fog_color: vec3<f32>, time: f32) -> vec3<f32> {
-    let biome_fog = max(max(engine_col, fog_color), vec3<f32>(0.030, 0.009, 0.004));
-    let p3 = d * 2.4;
-    let ash_u = vec2<f32>(p3.x - p3.z * 0.52, p3.z + p3.x * 0.52) * 1.2 + vec2<f32>(time * 0.02, -time * 0.015);
-    let ash = zn_fbm2(ash_u + vec2<f32>(0.0, d.y * 1.8), 3);
-    let up_fade = smoothstep(-0.15, 0.75, d.y);
-    let upper_ash = biome_fog * mix(0.68, 1.25, ash) * mix(1.0, 0.55, up_fade);
-    let lava_underglow = smoothstep(0.26, -0.45, d.y) * vec3<f32>(0.24, 0.058, 0.015) * mix(0.65, 1.2, zn_noise2(ash_u * 2.2));
-    let ember_band = exp(-pow((d.y - 0.02) * 5.0, 2.0)) * smoothstep(0.58, 0.88, zn_noise2(ash_u * 3.8 + vec2<f32>(time * 0.05, 0.0))) * vec3<f32>(0.16, 0.045, 0.008);
-    return max(upper_ash + lava_underglow + ember_band, vec3<f32>(0.0));
+    let dir = normalize(d + vec3<f32>(0.0, 1e-6, 0.0));
+    let biome_fog = max(max(engine_col, fog_color), vec3<f32>(0.032, 0.010, 0.005));
+    let biome_cool = smoothstep(1.15, 1.85, biome_fog.b / max(biome_fog.r, 0.01));
+    let drift = vec3<f32>(time * 0.018, -time * 0.028, time * 0.012);
+    let sp = vec3<f32>(dir.x * 2.2, dir.y * 2.6, dir.z * 2.2) + drift;
+    let warp = zn_i_noise3(sp * 0.8 + vec3<f32>(4.2, 1.7, -3.1)) * 0.45;
+    let smoke_broad = zn_i_fbm3(sp + vec3<f32>(warp, -warp * 0.4, warp * 0.6));
+
+    let up_fade = smoothstep(-0.18, 0.78, dir.y);
+    let upper_ash = biome_fog * mix(0.84, 1.18, smoke_broad) * mix(1.05, 0.50, up_fade);
+
+    let deep_magma = smoothstep(0.03, -0.48, dir.y);
+    let glow_mod = mix(0.88, 1.12, smoke_broad);
+    let lava_underglow = deep_magma * vec3<f32>(0.24, 0.062, 0.015) * glow_mod;
+
+    let horizon_glow_tint = mix(vec3<f32>(0.11, 0.034, 0.009), biome_fog * 1.15, biome_cool * 0.78);
+    let horizon_glow = exp(-pow((dir.y + 0.01) * 4.2, 2.0))
+        * mix(0.86, 1.12, smoke_broad)
+        * horizon_glow_tint;
+
+    return max(upper_ash + lava_underglow + horizon_glow, vec3<f32>(0.0));
 }
