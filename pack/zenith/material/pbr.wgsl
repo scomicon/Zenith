@@ -54,8 +54,9 @@ fn mat_eval_brdf_direct(
         let D = mat_d_ggx(ndoth, surf.roughness);
         let G = mat_g_smith_ggx(ndotv, ndotl, surf.roughness);
 
-        let spec = (F * (D * G)) / max(4.0 * ndotv * ndotl, 1e-4);
-        let kd = (vec3<f32>(1.0) - F) * (1.0 - surf.metallic);
+        let spec_gate = mix(mix(0.10, 1.0, smoothstep(0.06, 0.26, surf.smoothness)), 1.0, surf.metallic);
+        let spec = ((F * (D * G)) / max(4.0 * ndotv * ndotl, 1e-4)) * spec_gate;
+        let kd = (vec3<f32>(1.0) - F * spec_gate) * (1.0 - surf.metallic);
         let diff = kd * surf.albedo * MAT_INV_PI;
 
         direct = (diff + spec) * light_radiance * ndotl;
@@ -506,7 +507,7 @@ fn mat_build_pbr_surface(
             bump_strength = 0.48;
         } else {
             metallic = 0.0;
-            smoothness = clamp(0.04 + lum_p * 0.09, 0.04, 0.15);
+            smoothness = clamp(0.04 + lum_p * 0.08, 0.04, 0.13);
             f0 = vec3<f32>(0.034);
             porosity = 0.35;
             bump_strength = 0.70;
@@ -568,37 +569,44 @@ fn mat_build_pbr_surface(
         let wet_dist_fade = 1.0 - smoothstep(26.0, 60.0, length(input.position));
         let wet_mask = frame.wetness * sky_open * up_facing * wet_dist_fade;
         if wet_mask > 0.005 && !has_foliage && !has_plants {
-            // Porous surfaces darken when wet (Burley/Jensen wet-surface internal reflection).
+            // Porous surfaces deepen saturation when wet without turning flat gray (Burley/Jensen).
             let damp = wet_mask * porosity;
-            albedo = albedo * mix(1.0, 0.62, damp);
+            let deep_albedo = pow(max(albedo, vec3<f32>(1e-4)), vec3<f32>(1.0 + 0.24 * damp));
+            albedo = mix(albedo, deep_albedo * 0.88, damp * 0.72);
 
-            // Absorbent organic/soil/wood surfaces darken when damp without forming sky-mirror sheets;
-            // only hard flat stone/brick/polished tops collect mirror puddles in noise basins.
-            if !has_matte && !has_snow_sand {
+            // Explicit hard-surface whitelist: only genuinely glossy/impermeable mineral, metal,
+            // gem, obsidian, and listed hard stone tops collect rain puddles in basins.
+            let is_glossy_class = has_polished || has_metal || has_gem || has_obsidian || has_glass_ice;
+            let is_hard_stone = input.material == MAT_ID_HARD_STONE;
+            let can_puddle = is_glossy_class || (is_hard_stone && !has_matte && !has_snow_sand);
+            if can_puddle {
                 let world_xz = input.position.xz + frame.camera_position.xz;
                 let p_noise = zn_fbm2(world_xz * 0.28, 4);
                 let flat_top = smoothstep(0.88, 0.98, geom_n.y);
-                puddle = smoothstep(0.54, 0.76, p_noise) * wet_mask * flat_top;
+                puddle = smoothstep(0.58, 0.78, p_noise) * wet_mask * flat_top;
 
-                let wet_film = mix(smoothness, 0.44, clamp(wet_mask * 0.55 + puddle * 0.45, 0.0, 1.0));
-                let film_smooth = mix(wet_film, 0.88, puddle);
+                // Keep damp raw stone naturally matte outside puddles (< 0.28 env-spec threshold);
+                // only genuine rain basins become smooth reflective water puddles.
+                let wet_film = mix(smoothness, 0.22, clamp(wet_mask * 0.45, 0.0, 1.0));
+                let film_smooth = mix(wet_film, 0.84, puddle);
                 smoothness = max(smoothness, film_smooth);
-                N = mat_safe_normalize(mix(N, geom_n, puddle * 0.85));
-                f0 = mix(f0, vec3<f32>(0.022), puddle * (1.0 - metallic));
+                N = mat_safe_normalize(mix(N, geom_n, puddle * 0.88));
+                f0 = mix(f0, vec3<f32>(0.020), puddle * (1.0 - metallic));
             } else {
-                let film_smooth = mix(smoothness, 0.24, wet_mask * 0.55);
-                smoothness = max(smoothness, film_smooth);
+                // Organic, soil, wood, mushroom, gravel, sand, fabric & untagged blocks stay matte when damp (never puddles/mirrors).
+                smoothness = max(smoothness, min(smoothness + wet_mask * 0.03, 0.12));
             }
         }
     }
 
-    // Apply geometric specular anti-aliasing and propagate back into smoothness so SSR & env reflections match.
+    // Apply geometric specular anti-aliasing and convert aa_alpha back to perceptual roughness
+    // (since mat_d_ggx and mat_g_smith_ggx expect perceptual roughness r and square it to a = r^2).
     let lin_rough = clamp(1.0 - smoothness, 0.015, 1.0);
-    let base_rough = lin_rough * lin_rough;
+    let base_alpha = lin_rough * lin_rough;
     let eff_grad_sq = proc_grad_sq * (1.0 - puddle * 0.85) * (1.0 - puddle * 0.85);
-    let aa_rough = clamp(sqrt(base_rough * base_rough + eff_grad_sq * 0.16), 0.000225, 1.0);
-    let roughness = max(aa_rough, 0.04);
-    let aa_smooth = clamp(1.0 - sqrt(aa_rough), 0.02, 0.985);
+    let aa_alpha = clamp(sqrt(base_alpha * base_alpha + eff_grad_sq * 0.16), 0.000225, 1.0);
+    let roughness = clamp(sqrt(aa_alpha), 0.04, 1.0);
+    let aa_smooth = clamp(1.0 - roughness, 0.02, 0.985);
     let relief_shadow = mat_pom_self_shadow(input, geom_n, tex_lod, pom);
     return PbrSurface(albedo, N, roughness, aa_smooth, metallic, f0, ao, subsurface, emission, puddle, relief_shadow, has_sprite_labpbr);
 }

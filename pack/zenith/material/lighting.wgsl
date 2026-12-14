@@ -22,8 +22,8 @@ fn mat_sun_moon_radiance() -> vec3<f32> {
     let clear_rad = moon_col * body_weights.y + sun_col * body_weights.x;
 
     // Overcast rain & thunder dim direct directional sunlight while keeping soft sky light.
-    let storm = clamp(frame.rain * 0.72 + frame.thunder * 0.28, 0.0, 1.0);
-    return clear_rad * mix(1.0, 0.22, storm);
+    let storm = clamp(frame.rain * 0.82 + frame.thunder * 0.18, 0.0, 1.0);
+    return clear_rad * mix(1.0, 0.12, storm);
 }
 
 fn mat_sky_ambient_color(N: vec3<f32>, sky_light: f32) -> vec3<f32> {
@@ -60,7 +60,7 @@ fn mat_sky_ambient_color(N: vec3<f32>, sky_light: f32) -> vec3<f32> {
     let storm = clamp(frame.rain * 0.72 + frame.thunder * 0.28, 0.0, 1.0);
     let sun_dir = mat_safe_normalize(frame.sun_direction);
     let sunset_f = exp(-pow(max(sun_elev, -0.04) * 5.2, 2.0));
-    let bounce_day = smoothstep(-0.02, 0.22, sun_elev) * (1.0 - storm * 0.72);
+    let bounce_day = smoothstep(-0.02, 0.22, sun_elev) * (1.0 - storm * 0.48);
     let warm_bounce_col = mix(vec3<f32>(0.075, 0.068, 0.052), vec3<f32>(0.105, 0.054, 0.024), sunset_f);
     let sun_azimuth = 0.82 + 0.24 * clamp(dot(N, sun_dir) * 0.5 + 0.5, 0.0, 1.0);
     let sky_luma = zn_luma(sky_tint);
@@ -75,6 +75,7 @@ fn mat_sky_ambient_color(N: vec3<f32>, sky_light: f32) -> vec3<f32> {
             sky_top = mix(sky_top, max(lut_soft * 0.68, vec3<f32>(0.015, 0.024, 0.044)), 0.30);
         }
     }
+    sky_top = sky_top * (1.0 + storm * day_w * 0.35);
     let sky_dome = mix(ground_bounce, sky_top, hemi_t) * hemi_scale * sun_azimuth;
 
     // Subtle night floor + user brightness / night vision support.
@@ -280,7 +281,8 @@ fn mat_eval_environment_specular(
     let spec_weight = smoothstep(0.28, 0.92, surf.smoothness) * (1.0 - surf.roughness) * (1.0 - surf.roughness * 0.55);
     let sky_vis = mix(0.02, 1.0, smoothstep(0.12, 0.85, sky_light));
     let dir_ok = smoothstep(-0.30, 0.08, R.y);
-    return env_col * F * spec_weight * sky_vis * dir_ok * 0.65;
+    let rain_refl_tame = mix(1.0, 0.78, clamp(frame.rain * 0.8, 0.0, 0.8));
+    return env_col * F * spec_weight * sky_vis * dir_ok * 0.58 * rain_refl_tame;
 }
 
 // Dynamic violet Warp Rift illumination across The End island and obsidian pillars.

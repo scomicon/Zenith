@@ -62,8 +62,8 @@ fn ent_sun_moon_radiance() -> vec3<f32> {
     let moon_col = vec3<f32>(0.22, 0.34, 0.60) * (0.19 + 0.16 * moon_elev);
 
     let clear_rad = moon_col * body_weights.y + sun_col * body_weights.x;
-    let storm = clamp(frame.rain * 0.72 + frame.thunder * 0.28, 0.0, 1.0);
-    return clear_rad * mix(1.0, 0.22, storm);
+    let storm = clamp(frame.rain * 0.82 + frame.thunder * 0.18, 0.0, 1.0);
+    return clear_rad * mix(1.0, 0.12, storm);
 }
 
 fn ent_end_rift_portal_fill(cam_pos: vec3<f32>, N: vec3<f32>, sky_light: f32) -> vec3<f32> {

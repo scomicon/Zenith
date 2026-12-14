@@ -279,7 +279,8 @@ fn sky(input: SkyInput) -> vec4<f32> {
     let sun_corona = exp(-sun_x * 6500.0) * 0.82;
     let sun_halo = exp(-sun_x * 420.0) * 0.055;
     let sun_colour = mix(atmosphere.transmittance, vec3<f32>(zn_luma(atmosphere.transmittance)), 0.35);
-    color += sun_colour * (sun_disk * 10.5 + sun_corona + sun_halo) * horizon * daylight;
+    let storm_sun = 1.0 - clamp(frame.rain * 0.88 + frame.thunder * 0.12, 0.0, 1.0);
+    color += sun_colour * (sun_disk * 10.5 * storm_sun + sun_corona * mix(0.20, 1.0, storm_sun) + sun_halo) * horizon * daylight;
     let moon_mu = dot(d, moon);
     let moon_halo = exp(-max(0.0, 1.0 - moon_mu) * 180.0) * 0.016;
     // API 0.2 has no moon=false: engine moon (including its phases) draws cleanly over this subtle halo without a round disc artifact.

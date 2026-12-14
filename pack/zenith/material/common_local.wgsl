@@ -80,6 +80,7 @@ const MAT_ID_GLASS_ICE: u32   = 32u;
 const MAT_ID_ORE: u32         = 40u;
 const MAT_ID_MAGMA_SCULK: u32 = 41u;
 const MAT_ID_SNOW_SAND: u32   = 50u;
+const MAT_ID_HARD_STONE: u32  = 60u;
 
 fn mat_fresnel_schlick_scalar(cos_theta: f32, f0: f32) -> f32 {
     let k = zn_pow5(1.0 - clamp(cos_theta, 0.0, 1.0));
